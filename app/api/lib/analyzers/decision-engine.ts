@@ -314,13 +314,15 @@ export function makeDecision(input: DecisionInput): DecisionOutput {
 
   const decision = actionFromScore(compositeScore, userPositionPct);
 
-  // 根据风险厌恶微调仓位
+  // 根据风险厌恶微调仓位：仅对加仓动作调整目标，避免把 "持有观望" 改成减仓目标
   const deCfg = getDecisionEngineConfig();
   let targetPositionPct = decision.targetPct;
-  if (riskTolerance === "low") {
-    targetPositionPct = Math.max(0, targetPositionPct * deCfg.riskToleranceMultipliers.low);
-  } else if (riskTolerance === "high") {
-    targetPositionPct = Math.min(100, targetPositionPct * deCfg.riskToleranceMultipliers.high);
+  if (decision.action === "buy" || decision.action === "strong_buy") {
+    if (riskTolerance === "low") {
+      targetPositionPct = Math.max(0, targetPositionPct * deCfg.riskToleranceMultipliers.low);
+    } else if (riskTolerance === "high") {
+      targetPositionPct = Math.min(100, targetPositionPct * deCfg.riskToleranceMultipliers.high);
+    }
   }
   targetPositionPct = Math.round(targetPositionPct);
 
