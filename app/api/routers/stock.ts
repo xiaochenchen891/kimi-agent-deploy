@@ -1305,7 +1305,13 @@ export const stockRouter = createRouter({
     .input(z.object({ tickers: z.array(z.string()), days: z.number().min(5).max(120).default(60) }))
     .query(async ({ input }) => {
       const { tickers, days } = input;
-      const { start, end } = getDateRange(days);
+      // 使用 Tushare 实际有数据的最近交易日作为 end_date，避免系统时间超前导致空数据
+      const endDate = await getLatestTradeDateWithData();
+      const end = new Date(
+        `${endDate.slice(0, 4)}-${endDate.slice(4, 6)}-${endDate.slice(6, 8)}T00:00:00`
+      );
+      const start = new Date(end.getTime() - days * 2 * 86400000);
+      const startStr = fmtDate(start);
       const result: Record<string, { dates: string[]; opens: number[]; highs: number[]; lows: number[]; closes: number[]; volumes: number[]; source: string }> = {};
 
       for (const ticker of tickers) {
@@ -1313,7 +1319,7 @@ export const stockRouter = createRouter({
           const tsCode = normalizeTicker(ticker);
           const daily = await callTushare(
             "daily",
-            { ts_code: tsCode, start_date: start, end_date: end },
+            { ts_code: tsCode, start_date: startStr, end_date: endDate },
             "trade_date,open,high,low,close,vol"
           );
           const items = daily.data!.items
