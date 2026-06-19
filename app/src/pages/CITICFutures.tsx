@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { trpc } from "@/providers/trpc";
 import { TrendingUp, TrendingDown, ArrowLeft, Save, Activity, BarChart3, Target, Info, RefreshCw, AlertTriangle } from "lucide-react";
+import { citicFuturesPanelConfig, getCiticSignalClasses, getCiticAiActionClasses } from "@/lib/config/ui-panels-config";
 
 // ═══════════════════════════════════════════════════════════
 //  Signal Light Component — 多空信号灯
@@ -40,9 +41,9 @@ function SignalLight({ data, latestNet, prevNet, prediction, aiAdvice }: {
     return absNets[idx] ?? 0;
   };
   const absNet = Math.abs(latestNet.totalNet);
-  const strongThresh = pct(67);
-  const moderateThresh = pct(33);
-  let strength = "weak";
+  const strongThresh = pct(citicFuturesPanelConfig.strengthPercentiles.strong);
+  const moderateThresh = pct(citicFuturesPanelConfig.strengthPercentiles.moderate);
+  let strength: keyof typeof citicFuturesPanelConfig.strengthLabels = "weak";
   if (strongThresh > 0 && absNet >= strongThresh) strength = "strong";
   else if (moderateThresh > 0 && absNet >= moderateThresh) strength = "moderate";
 
@@ -54,43 +55,46 @@ function SignalLight({ data, latestNet, prevNet, prediction, aiAdvice }: {
     : Math.abs(netChange);
   const bigChange = stdChange > 0 && Math.abs(netChange) >= stdChange;
   let isTurning = "";
+  const turn = citicFuturesPanelConfig.turningLabels;
   if (netChange > 0 && latestNet.totalNet < 0) {
-    isTurning = bigChange ? "空头快速减仓，可能反弹" : "空头在减仓";
+    isTurning = bigChange ? turn.shortCoverStrong : turn.shortCover;
   } else if (netChange < 0 && latestNet.totalNet > 0) {
-    isTurning = bigChange ? "多头快速减仓，可能回调" : "多头在减仓";
+    isTurning = bigChange ? turn.longCoverStrong : turn.longCover;
   } else if (netChange > 0 && latestNet.totalNet > 0) {
-    isTurning = bigChange ? "多头在加仓，信号增强" : "多头在加仓";
+    isTurning = bigChange ? turn.longAddStrong : turn.longAdd;
   } else if (netChange < 0 && latestNet.totalNet < 0) {
-    isTurning = bigChange ? "空头在加仓，信号增强" : "空头在加仓";
+    isTurning = bigChange ? turn.shortAddStrong : turn.shortAdd;
   }
 
   const aiAction = aiAdvice?.unavailable ? undefined : aiAdvice?.actions[0];
   const action = aiAdvice?.unavailable
     ? "AI 建议服务不可用"
     : aiAction?.label || (latestNet.totalNet > 0 ? "机构净多，等待 AI 建议" : latestNet.totalNet < 0 ? "机构净空，等待 AI 建议" : "多空平衡，等待 AI 建议");
-  const actionColor = aiAdvice?.unavailable ? "text-amber-700" : aiAction?.type === "buy" || aiAction?.type === "hold" ? "text-red-700" : aiAction?.type === "sell" || aiAction?.type === "reduce" ? "text-emerald-700" : "text-gray-700";
-  const actionBg = aiAdvice?.unavailable ? "bg-amber-100" : aiAction?.type === "buy" || aiAction?.type === "hold" ? "bg-red-100" : aiAction?.type === "sell" || aiAction?.type === "reduce" ? "bg-emerald-100" : "bg-gray-100";
+  const aiActionClasses = getCiticAiActionClasses(aiAction?.type, aiAdvice?.unavailable);
+  const actionColor = aiActionClasses.color;
+  const actionBg = aiActionClasses.bg;
 
   const isUp = latestNet.totalNet > 0;
-  const lightColor = isUp ? "bg-red-500" : "bg-emerald-500";
+  const signalClasses = getCiticSignalClasses(isUp ? "up" : "down");
+  const lightColor = signalClasses.light;
   
   return (
-    <Card className={`border-2 overflow-hidden ${isUp ? "border-red-400" : "border-emerald-400"}`}>
-      <div className={`${isUp ? "bg-red-50" : "bg-emerald-50"}`}>
+    <Card className={`border-2 overflow-hidden ${signalClasses.border}`}>
+      <div className={`${signalClasses.bg}`}>
         {/* 顶部：大信号灯 */}
         <div className="p-4 flex items-center gap-4">
           {/* 信号灯 */}
           <div className="flex-shrink-0">
-            <div className={`w-16 h-16 rounded-full ${lightColor} flex items-center justify-center shadow-lg ${isUp ? "shadow-red-300" : "shadow-emerald-300"}`}>
+            <div className={`w-16 h-16 rounded-full ${lightColor} flex items-center justify-center shadow-lg ${signalClasses.shadow}`}>
               {isUp ? <TrendingUp className="w-8 h-8 text-white" /> : <TrendingDown className="w-8 h-8 text-white" />}
             </div>
           </div>
           
           {/* 主要信号文字 */}
           <div className="flex-1">
-            <div className={`text-2xl font-black ${isUp ? "text-red-700" : "text-emerald-700"}`}>
+            <div className={`text-2xl font-black ${signalClasses.text}`}>
               {isUp ? "🔴 看多信号" : "🟢 看空信号"}
-              <span className="text-base font-bold ml-2">({strength === "strong" ? "强烈" : strength === "moderate" ? "中等" : "微弱"})</span>
+              <span className="text-base font-bold ml-2">({citicFuturesPanelConfig.strengthLabels[strength]})</span>
             </div>
             <div className="text-sm text-muted-foreground mt-0.5">
               {trendDays > 0 && `已连续${trendDays + 1}天${isUp ? "看多" : "看空"} `}
@@ -100,7 +104,7 @@ function SignalLight({ data, latestNet, prevNet, prediction, aiAdvice }: {
           
           {/* 净持仓大数字 */}
           <div className="flex-shrink-0 text-right">
-            <div className={`text-3xl font-black ${isUp ? "text-red-600" : "text-emerald-600"}`}>
+            <div className={`text-3xl font-black ${signalClasses.text600}`}>
               {latestNet.totalNet > 0 ? "+" : ""}{(latestNet.totalNet / 10000).toFixed(1)}万
             </div>
             <div className="text-xs text-muted-foreground">净持仓（手）</div>
@@ -113,9 +117,9 @@ function SignalLight({ data, latestNet, prevNet, prediction, aiAdvice }: {
         </div>
         
         {/* 操作建议 */}
-        <div className={`mx-4 mb-3 p-3 rounded-lg border-2 ${actionBg} ${isUp ? "border-red-300" : "border-emerald-300"}`}>
+        <div className={`mx-4 mb-3 p-3 rounded-lg border-2 ${actionBg} ${signalClasses.actionBorder}`}>
           <div className="flex items-center gap-2">
-            <Target className={`w-5 h-5 ${isUp ? "text-red-600" : "text-emerald-600"}`} />
+            <Target className={`w-5 h-5 ${signalClasses.text600}`} />
             <span className={`text-base font-bold ${actionColor}`}>{action}</span>
             {aiAdvice && !aiAdvice.unavailable && (
               <Badge variant="outline" className="text-xs">AI 置信度 {aiAdvice.confidence}%</Badge>
@@ -135,7 +139,7 @@ function SignalLight({ data, latestNet, prevNet, prediction, aiAdvice }: {
             </div>
           )}
           {isTurning && (
-            <div className={`text-sm mt-1 ml-7 ${isUp ? "text-red-500" : "text-emerald-500"}`}>
+            <div className={`text-sm mt-1 ml-7 ${signalClasses.text600}`}>
               ⚡ 转折信号: {isTurning}
             </div>
           )}

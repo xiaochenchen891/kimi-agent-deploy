@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, TrendingUp, TrendingDown, Minus, Activity, Building2, Lightbulb } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { marketSentimentPanelConfig } from "@/lib/config/ui-panels-config";
 
 interface RankItem {
   name: string;
@@ -71,48 +72,51 @@ export function MarketSentimentPanel({ marketSentiment }: Props) {
   const yesterday = marketSentiment?.yesterdayLimitUpReturn;
   const mainline = marketSentiment?.mainlineSectorStats;
 
-  let ratioLabel = "中性";
-  let ratioColor = "text-gray-500";
+  const ratioCfg = marketSentimentPanelConfig.upDownRatio;
+  let ratioLabel = ratioCfg.labels.neutral;
+  let ratioColor = ratioCfg.colors.neutral;
   let ratioIcon = <Minus className="w-4 h-4" />;
   if (ratio !== undefined) {
-    if (ratio > 2.5) {
-      ratioLabel = "高涨";
-      ratioColor = "text-red-500";
+    if (ratio > ratioCfg.high) {
+      ratioLabel = ratioCfg.labels.high;
+      ratioColor = ratioCfg.colors.high;
       ratioIcon = <TrendingUp className="w-4 h-4" />;
-    } else if (ratio < 0.4) {
-      ratioLabel = "低迷";
-      ratioColor = "text-emerald-500";
+    } else if (ratio < ratioCfg.low) {
+      ratioLabel = ratioCfg.labels.low;
+      ratioColor = ratioCfg.colors.low;
       ratioIcon = <TrendingDown className="w-4 h-4" />;
     }
   }
 
-  let yesterdayLabel = "样本不足";
-  let yesterdayColor = "text-gray-500";
-  if (yesterday && yesterday.count >= 5) {
-    if (yesterday.avgReturn > 3) {
-      yesterdayLabel = "赚钱效应强";
-      yesterdayColor = "text-red-500";
-    } else if (yesterday.avgReturn < -2) {
-      yesterdayLabel = "亏钱效应";
-      yesterdayColor = "text-emerald-500";
+  const yestCfg = marketSentimentPanelConfig.yesterdayLimitUpReturn;
+  let yesterdayLabel = yestCfg.labels.noSample;
+  let yesterdayColor = yestCfg.colors.noSample;
+  if (yesterday && yesterday.count >= yestCfg.minSample) {
+    if (yesterday.avgReturn > yestCfg.strong) {
+      yesterdayLabel = yestCfg.labels.strong;
+      yesterdayColor = yestCfg.colors.strong;
+    } else if (yesterday.avgReturn < yestCfg.weak) {
+      yesterdayLabel = yestCfg.labels.weak;
+      yesterdayColor = yestCfg.colors.weak;
     } else {
-      yesterdayLabel = "一般";
-      yesterdayColor = "text-gray-500";
+      yesterdayLabel = yestCfg.labels.neutral;
+      yesterdayColor = yestCfg.colors.neutral;
     }
   }
 
-  let mainlineLabel = "暂无数据";
-  let mainlineColor = "text-gray-500";
+  const mainCfg = marketSentimentPanelConfig.mainlineSector;
+  let mainlineLabel = mainCfg.labels.noData;
+  let mainlineColor = mainCfg.colors.noData;
   if (mainline) {
-    if (mainline.avgPctChg > 2 && mainline.top10Count >= 4) {
-      mainlineLabel = "主线强势";
-      mainlineColor = "text-red-500";
-    } else if (mainline.avgPctChg < 0 || mainline.top10Count === 0) {
-      mainlineLabel = "主线弱势";
-      mainlineColor = "text-emerald-500";
+    if (mainline.avgPctChg > mainCfg.strongAvgPctChg && mainline.top10Count >= mainCfg.strongTop10Count) {
+      mainlineLabel = mainCfg.labels.strong;
+      mainlineColor = mainCfg.colors.strong;
+    } else if (mainline.avgPctChg < mainCfg.weakAvgPctChg || mainline.top10Count === mainCfg.weakTop10Count) {
+      mainlineLabel = mainCfg.labels.weak;
+      mainlineColor = mainCfg.colors.weak;
     } else {
-      mainlineLabel = "主线一般";
-      mainlineColor = "text-gray-500";
+      mainlineLabel = mainCfg.labels.neutral;
+      mainlineColor = mainCfg.colors.neutral;
     }
   }
 

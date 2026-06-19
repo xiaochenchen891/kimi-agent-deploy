@@ -3,24 +3,19 @@ import { Badge } from "@/components/ui/badge";
 import { CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { TrendingUp, TrendingDown, Minus, AlertTriangle, Target, Zap, BarChart3, Newspaper, Building2, Sparkles, Clock, ShieldAlert, Database, Activity, ChevronDown } from "lucide-react";
-import type { DecisionOutput, ActionType, DecisionFactor, MarketStressLevel } from "@/types/decision";
+import type { DecisionOutput, DecisionFactor } from "@/types/decision";
+import { decisionPanelConfig, getScoreBgClass, getScoreColorClass } from "@/lib/config/ui-panels-config";
 
-const ACTION_META: Record<ActionType, { label: string; color: string; bg: string; icon: React.ReactNode }> = {
-  strong_buy: { label: "强烈加仓", color: "text-red-700", bg: "bg-red-100 border-red-200", icon: <TrendingUp className="w-4 h-4" /> },
-  buy: { label: "加仓", color: "text-rose-700", bg: "bg-rose-100 border-rose-200", icon: <TrendingUp className="w-4 h-4" /> },
-  hold: { label: "持有观望", color: "text-blue-700", bg: "bg-blue-100 border-blue-200", icon: <Minus className="w-4 h-4" /> },
-  reduce: { label: "减仓", color: "text-amber-700", bg: "bg-amber-100 border-amber-200", icon: <TrendingDown className="w-4 h-4" /> },
-  sell: { label: "清仓", color: "text-emerald-700", bg: "bg-emerald-100 border-emerald-200", icon: <AlertTriangle className="w-4 h-4" /> },
-};
-
-const STRESS_META: Record<MarketStressLevel, { label: string; color: string; bg: string }> = {
-  normal: { label: "市场状态正常", color: "text-emerald-700", bg: "bg-emerald-50 border-emerald-200" },
-  elevated: { label: "市场状态紧张", color: "text-amber-700", bg: "bg-amber-50 border-amber-200" },
-  extreme: { label: "市场状态极端", color: "text-rose-700", bg: "bg-rose-50 border-rose-200" },
+const ACTION_ICONS: Record<string, React.ReactNode> = {
+  strong_buy: <TrendingUp className="w-4 h-4" />,
+  buy: <TrendingUp className="w-4 h-4" />,
+  hold: <Minus className="w-4 h-4" />,
+  reduce: <TrendingDown className="w-4 h-4" />,
+  sell: <AlertTriangle className="w-4 h-4" />,
 };
 
 function ScoreBar({ label, score, icon }: { label: string; score: number; icon: React.ReactNode }) {
-  const color = score >= 70 ? "bg-emerald-500" : score >= 45 ? "bg-blue-500" : "bg-rose-500";
+  const color = getScoreBgClass(score);
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-xs">
@@ -58,7 +53,7 @@ function FactorTag({ factor }: { factor: DecisionFactor }) {
     <div className={`text-[11px] rounded border p-1.5 ${color}`}>
       <div className="flex items-center justify-between gap-2">
         <span className="font-medium">
-          {factor.dimension === "technical" ? "技术面" : factor.dimension === "sentiment" ? "情绪面" : factor.dimension === "fundamental" ? "基本面" : "风控"}
+          {decisionPanelConfig.dimensionLabels[factor.dimension] ?? factor.dimension}
         </span>
         <span className="font-bold">{factor.score}</span>
       </div>
@@ -90,17 +85,17 @@ function buildEvidenceConclusion(decision: DecisionOutput, currentPositionPct?: 
   const current = currentPositionPct ?? 0;
   const target = decision.finalTargetPositionPct;
   const delta = target - current;
-  const actionLabel = ACTION_META[decision.finalAction].label;
+  const actionLabel = decisionPanelConfig.actionMeta[decision.finalAction].label;
   const deltaText = delta > 0 ? `建议加仓 ${delta}%` : delta < 0 ? `建议减仓 ${Math.abs(delta)}%` : "建议维持当前仓位";
 
   const reasons: string[] = [];
-  if (decision.arbitration.consistencyScore < 30) {
+  if (decision.arbitration.consistencyScore < decisionPanelConfig.consistency.low) {
     reasons.push(`多维信号严重分歧（一致性仅 ${decision.arbitration.consistencyScore}%）`);
-  } else if (decision.arbitration.consistencyScore < 70) {
+  } else if (decision.arbitration.consistencyScore < decisionPanelConfig.consistency.medium) {
     reasons.push(`多维信号分歧（一致性 ${decision.arbitration.consistencyScore}%）`);
   }
   if (decision.marketStress.level !== "normal") {
-    reasons.push(STRESS_META[decision.marketStress.level].label);
+    reasons.push(decisionPanelConfig.stressMeta[decision.marketStress.level].label);
   }
   if (decision.riskLevel === "high") {
     reasons.push("个股风险偏高");
@@ -122,13 +117,13 @@ interface DecisionPanelProps {
 
 export function DecisionPanel({ decision, currentPositionPct, interpretation, isLoadingInterpretation, onInterpret }: DecisionPanelProps) {
   const [open, setOpen] = useState(true);
-  const meta = ACTION_META[decision.finalAction];
-  const originalMeta = ACTION_META[decision.action];
-  const stale = secondsAgo(decision.dataAt) > 60;
+  const meta = { ...decisionPanelConfig.actionMeta[decision.finalAction], icon: ACTION_ICONS[decision.finalAction] };
+  const originalMeta = { ...decisionPanelConfig.actionMeta[decision.action], icon: ACTION_ICONS[decision.action] };
+  const stale = secondsAgo(decision.dataAt) > decisionPanelConfig.staleSeconds;
   const riskDiffers = decision.riskCheck.suggestedAction !== decision.action || decision.riskCheck.suggestedTargetPct !== decision.targetPositionPct;
   const finalDiffers = decision.finalAction !== decision.action || decision.finalTargetPositionPct !== decision.targetPositionPct;
-  const riskMeta = ACTION_META[decision.riskCheck.suggestedAction];
-  const stressMeta = STRESS_META[decision.marketStress.level];
+  const riskMeta = { ...decisionPanelConfig.actionMeta[decision.riskCheck.suggestedAction], icon: ACTION_ICONS[decision.riskCheck.suggestedAction] };
+  const stressMeta = decisionPanelConfig.stressMeta[decision.marketStress.level];
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border-2 border-indigo-200 bg-gradient-to-br from-indigo-50 to-white overflow-hidden">
@@ -257,7 +252,7 @@ export function DecisionPanel({ decision, currentPositionPct, interpretation, is
                 <FactorTag key={i} factor={f} />
               ))}
             </div>
-            {decision.arbitration.consistencyScore < 70 && (
+            {decision.arbitration.consistencyScore < decisionPanelConfig.consistency.medium && (
               <div className="mt-2 text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded p-1.5">
                 信号一致性 {decision.arbitration.consistencyScore}% · {decision.arbitration.reasons.join("；")}
               </div>
@@ -309,7 +304,7 @@ function DecisionEvidenceCollapsible({
 }: {
   decision: DecisionOutput;
   currentPositionPct?: number;
-  meta: (typeof ACTION_META)[ActionType];
+  meta: { label: string; color: string; bg: string; icon: React.ReactNode };
 }) {
   const [open, setOpen] = useState(false);
 
@@ -369,7 +364,7 @@ function DecisionEvidenceCollapsible({
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden mt-0.5">
                     <div
-                      className={`h-full ${d.score >= 70 ? "bg-emerald-500" : d.score >= 45 ? "bg-blue-500" : "bg-rose-500"}`}
+                      className={`h-full ${getScoreBgClass(d.score)}`}
                       style={{ width: `${d.score}%` }}
                     />
                   </div>
@@ -378,7 +373,7 @@ function DecisionEvidenceCollapsible({
               ))}
               <div className="flex items-center justify-between text-xs font-bold text-slate-700 border-t border-slate-100 pt-1.5">
                 <span>技术面综合</span>
-                <span className={decision.technicalBreakdown.total >= 70 ? "text-emerald-600" : decision.technicalBreakdown.total >= 45 ? "text-blue-600" : "text-rose-600"}>
+                <span className={getScoreColorClass(decision.technicalBreakdown.total)}>
                   {decision.technicalBreakdown.total}
                 </span>
               </div>
@@ -400,12 +395,8 @@ function DecisionEvidenceCollapsible({
             )}
             {decision.evidence
               .filter((e) =>
-                (e.includes("所属板块") || e.includes("焦点概念") || e.includes("营收") || e.includes("净利润") || e.includes("业绩") || e.includes("增长")) &&
-                !e.includes("技术面评分") &&
-                !e.includes("市场情绪面评分") &&
-                !e.includes("基本面评分") &&
-                !e.includes("综合得分") &&
-                !e.includes("当前仓位")
+                decisionPanelConfig.evidenceKeywords.some((k) => e.includes(k)) &&
+                decisionPanelConfig.evidenceExcludes.every((k) => !e.includes(k))
               )
               .slice(0, 3)
               .map((e, i) => (
