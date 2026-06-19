@@ -1,64 +1,68 @@
 import type { Stock } from "@/types/stock";
 import type { ActionType } from "@/types/decision";
 import { getVolatilityClass } from "./ticker";
+import { getAllocationConfig } from "./config/allocation-config";
 
 export function calcAllocMax(stock: Stock): number {
-  if (stock.isPlaceholder || stock.riskScore >= 85) return 0;
+  const cfg = getAllocationConfig();
+  if (stock.isPlaceholder || stock.riskScore >= cfg.maxAllocationRiskThreshold) return 0;
   const cls = getVolatilityClass(stock.ticker, stock.sector);
-  let max = 50;
+  let max = cfg.volatilityMax.normal;
   switch (cls) {
     case "low":
-      max = 60;
+      max = cfg.volatilityMax.low;
       break;
     case "normal":
-      max = 50;
+      max = cfg.volatilityMax.normal;
       break;
     case "high":
-      max = 40;
+      max = cfg.volatilityMax.high;
       break;
     case "very-high":
-      max = 30;
+      max = cfg.volatilityMax.veryHigh;
       break;
   }
-  if (stock.riskScore >= 70) max -= 15;
-  else if (stock.riskScore >= 55) max -= 5;
+  if (stock.riskScore >= cfg.riskScoreThresholds.high) max -= cfg.riskScoreDeductions.high;
+  else if (stock.riskScore >= cfg.riskScoreThresholds.medium) max -= cfg.riskScoreDeductions.medium;
   return Math.max(0, max);
 }
 
 export function calcAllocMin(stock: Stock): number {
-  if (stock.isPlaceholder || stock.riskScore >= 85) return 0;
+  const cfg = getAllocationConfig();
+  if (stock.isPlaceholder || stock.riskScore >= cfg.extremeRiskThreshold) return 0;
   return 0;
 }
 
 export function calcAlloc(stock: Stock, userPct: number, options?: { action?: ActionType }): number {
+  const cfg = getAllocationConfig();
   // 真实数据未加载时不给出仓位建议
   if (stock.isPlaceholder) return 0;
 
   // 决策明确清仓或个股风险极高时，组合权重应为 0%，避免与决策面板冲突
-  if (options?.action === "sell" || stock.riskScore >= 85) return 0;
+  if (options?.action === "sell" || stock.riskScore >= cfg.extremeRiskThreshold) return 0;
 
   const maxPct = calcAllocMax(stock);
   const minPct = calcAllocMin(stock);
 
   // 基础仓位：风险越低越高
-  let base = Math.max(0, 100 - stock.riskScore) * 0.6;
+  let base = Math.max(0, 100 - stock.riskScore) * cfg.baseMultiplier;
 
   // 用户仓位调整：你仓位很低→AI建议你多加
-  if (userPct < 15) base += 15;
-  else if (userPct < 25) base += 8;
-  else if (userPct > 40) base -= 10;
+  if (userPct < 15) base += cfg.userPctAdjustments.under15;
+  else if (userPct < 25) base += cfg.userPctAdjustments.under25;
+  else if (userPct > 40) base += cfg.userPctAdjustments.over40;
 
   // 价格位置调整（乖离率）
-  if (stock.bias5 < -5) base += 12;
-  else if (stock.bias5 < -3) base += 6;
-  else if (stock.bias5 > 5) base -= 12;
-  else if (stock.bias5 > 3) base -= 6;
+  if (stock.bias5 < -5) base += cfg.bias5Adjustments.belowMinus5;
+  else if (stock.bias5 < -3) base += cfg.bias5Adjustments.belowMinus3;
+  else if (stock.bias5 > 5) base += cfg.bias5Adjustments.above5;
+  else if (stock.bias5 > 3) base += cfg.bias5Adjustments.above3;
 
   // 结合支撑位距离：离支撑越近→越该加仓
-  const support = stock.support ?? stock.ma10 * 0.97;
+  const support = stock.support ?? stock.ma10 * cfg.supportDist.fallbackMultiplier;
   const supportDist = ((stock.close - support) / stock.close) * 100;
-  if (supportDist < 2) base += 8;
-  else if (supportDist > 8) base -= 5;
+  if (supportDist < cfg.supportDist.near) base += cfg.supportDist.nearBonus;
+  else if (supportDist > cfg.supportDist.far) base += cfg.supportDist.farPenalty;
 
   return Math.max(minPct, Math.min(maxPct, Math.round(base)));
 }
@@ -67,13 +71,14 @@ export function normalizeAllocs(
   allocs: number[],
   options?: { floors?: number[]; maxPcts?: number[] }
 ): number[] {
+  const cfg = getAllocationConfig().normalization;
   const n = allocs.length;
   if (n === 0) return [];
 
-  const floors = options?.floors ?? allocs.map((a) => (a === 0 ? 0 : 5));
-  const maxPcts = options?.maxPcts ?? allocs.map(() => 50);
-  const minPct = (i: number) => floors[i] ?? 5;
-  const maxPct = (i: number) => maxPcts[i] ?? 50;
+  const floors = options?.floors ?? allocs.map((a) => (a === 0 ? 0 : cfg.defaultFloor));
+  const maxPcts = options?.maxPcts ?? allocs.map(() => cfg.defaultMax);
+  const minPct = (i: number) => floors[i] ?? cfg.defaultFloor;
+  const maxPct = (i: number) => maxPcts[i] ?? cfg.defaultMax;
 
   const sum = allocs.reduce((a, b) => a + b, 0);
   if (sum === 0) {
@@ -83,9 +88,9 @@ export function normalizeAllocs(
   }
 
   const vals = allocs.map(a => (a / sum) * 100);
-  const EPS = 0.5;
+  const EPS = cfg.eps;
 
-  for (let iter = 0; iter < 10; iter++) {
+  for (let iter = 0; iter < cfg.maxIterations; iter++) {
     const lows = vals.map((v, i) => (v < minPct(i) ? i : -1)).filter((i): i is number => i >= 0);
     const highs = vals.map((v, i) => (v > maxPct(i) ? i : -1)).filter((i): i is number => i >= 0);
     const deficit = lows.reduce((s, i) => s + (minPct(i) - vals[i]), 0);
@@ -131,21 +136,22 @@ export function normalizeAllocs(
 }
 
 export function calcRiskAppetite(aiPct: number, userPct: number): number {
+  const cfg = getAllocationConfig().riskAppetite;
   let appetite = 0;
   // AI suggests heavy loading → high appetite (AI sees value at this price)
-  if (aiPct >= 35) appetite += 14;
-  else if (aiPct >= 28) appetite += 10;
-  else if (aiPct >= 20) appetite += 6;
-  else if (aiPct >= 15) appetite += 3;
+  if (aiPct >= cfg.aiPctThresholds.v35) appetite += cfg.aiPctBonuses.v35;
+  else if (aiPct >= cfg.aiPctThresholds.v28) appetite += cfg.aiPctBonuses.v28;
+  else if (aiPct >= cfg.aiPctThresholds.v20) appetite += cfg.aiPctBonuses.v20;
+  else if (aiPct >= cfg.aiPctThresholds.v15) appetite += cfg.aiPctBonuses.v15;
 
   // User is underweight → should be more aggressive to catch up
   const gap = aiPct - userPct;
-  if (gap > 20) appetite += 6;
-  else if (gap > 10) appetite += 3;
+  if (gap > cfg.gapThresholds.high) appetite += cfg.gapBonuses.high;
+  else if (gap > cfg.gapThresholds.medium) appetite += cfg.gapBonuses.medium;
 
   // User nearly empty → strong signal to be aggressive
-  if (userPct < 8) appetite += 4;
-  else if (userPct < 15) appetite += 2;
+  if (userPct < cfg.underweightThresholds.veryLow) appetite += cfg.underweightBonuses.veryLow;
+  else if (userPct < cfg.underweightThresholds.low) appetite += cfg.underweightBonuses.low;
 
-  return Math.min(20, appetite);
+  return Math.min(cfg.cap, appetite);
 }

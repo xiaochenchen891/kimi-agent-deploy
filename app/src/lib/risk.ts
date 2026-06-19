@@ -17,6 +17,7 @@ import {
 import { calcKeyLevels } from "./levels";
 import { backtestDivergence, renderDivergenceWhy, type DivergenceStats } from "./signal-probability";
 import { getSectorTechnicalThresholds } from "./config/technical-config";
+import { getRiskConfig } from "./config/risk-config";
 
 export function createPlaceholderStock(
   base: StockInput,
@@ -140,77 +141,80 @@ export function recalcFromHistory(
 
   // Risk dimensions (0-100)
   const cfg = getSectorTechnicalThresholds(stock.sector);
-  const db = Math.min(25, Math.max(0, Math.abs(bias5) * 2.5));
+  const rc = getRiskConfig().dimensions;
+  const db = Math.min(rc.bias.max, Math.max(0, Math.abs(bias5) * rc.bias.multiplier));
   let dr = 0;
-  if (rsi > cfg.rsi.overboughtCritical) dr = 20;
-  else if (rsi > cfg.rsi.overboughtWarning) dr = 15;
-  else if (rsi > cfg.rsi.overbought) dr = 8;
-  else if (rsi < cfg.rsi.oversold) dr = 15;
-  else if (rsi < cfg.rsi.oversoldWarning) dr = 8;
-  const du = Math.min(15, consecutive * 5);
+  if (rsi > cfg.rsi.overboughtCritical) dr = rc.rsi.overboughtCriticalScore;
+  else if (rsi > cfg.rsi.overboughtWarning) dr = rc.rsi.overboughtWarningScore;
+  else if (rsi > cfg.rsi.overbought) dr = rc.rsi.overboughtScore;
+  else if (rsi < cfg.rsi.oversold) dr = rc.rsi.oversoldScore;
+  else if (rsi < cfg.rsi.oversoldWarning) dr = rc.rsi.oversoldWarningScore;
+  const du = Math.min(rc.consecutive.max, consecutive * rc.consecutive.multiplier);
   let dv = 0;
-  if (volRatio < cfg.volRatio.low && ret1d > 0) dv = 12;
-  else if (volRatio < cfg.volRatio.low) dv = 8;
-  else if (volRatio > cfg.volRatio.high) dv = 5;
+  if (volRatio < cfg.volRatio.low && ret1d > 0) dv = rc.volRatio.lowWithPositiveRet;
+  else if (volRatio < cfg.volRatio.low) dv = rc.volRatio.low;
+  else if (volRatio > cfg.volRatio.high) dv = rc.volRatio.high;
   let dbb = 0;
-  if (bbPos > cfg.bbPos.upperHigh) dbb = 15;
-  else if (bbPos > cfg.bbPos.upper) dbb = 10;
-  else if (bbPos > cfg.bbPos.upperWarning) dbb = 5;
-  else if (bbPos < cfg.bbPos.lowerExtreme) dbb = 5;
+  if (bbPos > cfg.bbPos.upperHigh) dbb = rc.bbPos.upperHigh;
+  else if (bbPos > cfg.bbPos.upper) dbb = rc.bbPos.upper;
+  else if (bbPos > cfg.bbPos.upperWarning) dbb = rc.bbPos.upperWarning;
+  else if (bbPos < cfg.bbPos.lowerExtreme) dbb = rc.bbPos.lowerExtreme;
   // MACD 风险：以柱状图（红柱/绿柱）为准，红柱=多头动能=低风险，绿柱=空头动能=高风险
   let dm = 0;
   const histAbs = Math.abs(macdHist);
   if (macdHist > 0) {
-    dm = Math.max(2, 8 - Math.min(6, histAbs * 10));
+    dm = Math.max(rc.macd.positiveMin, rc.macd.positiveBase - Math.min(rc.macd.positiveSlopeCap, histAbs * rc.macd.positiveMultiplier));
   } else {
-    dm = Math.min(10, 6 + Math.min(4, histAbs * 10));
+    dm = Math.min(10, rc.macd.negativeBase + Math.min(rc.macd.negativeSlopeCap, histAbs * rc.macd.negativeMultiplier));
   }
   // MACD 柱状图风险：红柱缩短或绿柱扩大增加风险
   let dmHist = 0;
-  if (macdHist > 0 && macdHistSlope < 0) dmHist = Math.min(10, Math.abs(macdHistSlope) / 5);
-  else if (macdHist < 0) dmHist = Math.min(10, 5 + Math.abs(macdHist) * 2);
+  if (macdHist > 0 && macdHistSlope < 0) dmHist = Math.min(10, Math.abs(macdHistSlope) / rc.macdHist.redShortenDivisor);
+  else if (macdHist < 0) dmHist = Math.min(10, rc.macdHist.greenExpandBase + Math.abs(macdHist) * rc.macdHist.greenExpandMultiplier);
 
   // KDJ 风险：J>100 或 J<0 为极端区
   let dKdj = 0;
-  if (kdj.j > 100) dKdj = Math.min(15, (kdj.j - 100) * 0.5);
-  else if (kdj.j < 0) dKdj = Math.min(15, Math.abs(kdj.j) * 0.5);
+  if (kdj.j > 100) dKdj = Math.min(rc.kdj.max, (kdj.j - 100) * rc.kdj.perUnit);
+  else if (kdj.j < 0) dKdj = Math.min(rc.kdj.max, Math.abs(kdj.j) * rc.kdj.perUnit);
 
   // OBV 风险：价涨 OBV 却跌破均线，量价背离
   let dObv = 0;
-  if (ret1d > 0 && obv.obv < obv.obvMa5) dObv = 8;
-  else if (ret1d < 0 && obv.obv > obv.obvMa5) dObv = 5;
+  if (ret1d > 0 && obv.obv < obv.obvMa5) dObv = rc.obv.positiveDivergence;
+  else if (ret1d < 0 && obv.obv > obv.obvMa5) dObv = rc.obv.negativeDivergence;
 
   // ADX 风险：趋势极强时乖离/RSI 风险放大
   let dAdx = 0;
   if (dmi.adx > cfg.adx.trendStrong) {
-    dAdx = dmi.pdi > dmi.mdi ? 5 : 10; // 上升趋势风险小，下降趋势风险大
+    dAdx = dmi.pdi > dmi.mdi ? rc.adx.uptrend : rc.adx.downtrend; // 上升趋势风险小，下降趋势风险大
   }
 
   const rawRisk = Math.round(db + dr + du + dv + dbb + dm);
-  const riskScore = Math.max(5, rawRisk - riskAppetite);
+  const riskCfg = getRiskConfig();
+  const riskScore = Math.max(riskCfg.riskScoreMin, rawRisk - riskAppetite * riskCfg.riskAppetiteFactor);
 
   // Prediction score：默认基准 52，根据历史回测超额收益与胜率动态校准
+  const psCfg = riskCfg.predScore;
   const baseOffset = calcPredScoreBaseOffset(options.predScoreCalibration);
-  let ps = 50 + baseOffset;
-  if (rsi > cfg.rsi.overbought) ps += 15;
-  else if (rsi > 60) ps += 10;
-  if (macd > cfg.macd.neutralThreshold) ps += 10;
-  else ps -= 10;
-  if (ret1d > cfg.ret1d.significant) ps += 8;
-  else if (ret1d < cfg.ret1d.significantFall) ps -= 8;
-  if (bias5 > cfg.bias5.overbought) ps += 5;
-  else if (bias5 < -3) ps += 5;
-  ps += Math.round(riskAppetite * 0.3);
-  const predScore = Math.max(15, Math.min(95, ps));
+  let ps = psCfg.base + baseOffset;
+  if (rsi > cfg.rsi.overbought) ps += psCfg.rsiOverboughtBonus;
+  else if (rsi > 60) ps += psCfg.rsi60Bonus;
+  if (macd > cfg.macd.neutralThreshold) ps += psCfg.macdNeutralBonus;
+  else ps -= psCfg.macdNeutralBonus;
+  if (ret1d > cfg.ret1d.significant) ps += psCfg.ret1dBonus;
+  else if (ret1d < cfg.ret1d.significantFall) ps -= psCfg.ret1dBonus;
+  if (bias5 > cfg.bias5.overbought) ps += psCfg.bias5Bonus;
+  else if (bias5 < -3) ps += psCfg.bias5Bonus;
+  ps += Math.round(riskAppetite * psCfg.riskAppetiteFactor);
+  const predScore = Math.max(psCfg.clampMin, Math.min(psCfg.clampMax, ps));
 
   function calcPredScoreBaseOffset(cal?: PredScoreCalibration): number {
     if (!cal || (cal.excessReturnPct === undefined && cal.winRatePct === undefined)) {
-      return 2; // 保持原默认基准 52
+      return psCfg.defaultOffset; // 保持原默认基准
     }
     const excess = cal.excessReturnPct ?? 0;
     const winRate = cal.winRatePct ?? 50;
     const offset = Math.round(excess * 0.5 + (winRate - 50) * 0.2);
-    return Math.max(-10, Math.min(15, offset));
+    return Math.max(psCfg.clampMin - psCfg.base, Math.min(psCfg.clampMax - psCfg.base, offset));
   }
 
   const signals: string[] = [];
@@ -225,13 +229,14 @@ export function recalcFromHistory(
   else if (volRatio < cfg.volRatio.low) signals.push("缩量");
   if (bbPos > cfg.bbPos.upper) signals.push("触及上轨");
   else if (bbPos < cfg.bbPos.lower) signals.push("触及下轨");
-  if (ret1d > 5) signals.push(`+${ret1d.toFixed(1)}%大涨`);
-  else if (ret1d < -5) signals.push(`${ret1d.toFixed(1)}%大跌`);
+  const stCfg = riskCfg.signalThresholds;
+  if (ret1d > stCfg.ret1dBigMove) signals.push(`+${ret1d.toFixed(1)}%大涨`);
+  else if (ret1d < -stCfg.ret1dBigMove) signals.push(`${ret1d.toFixed(1)}%大跌`);
 
-  if (Math.abs(ret5d) > 5) {
+  if (Math.abs(ret5d) > stCfg.ret5dTrend) {
     riskFactors.push(`5日${ret5d > 0 ? "涨" : "跌"}${Math.abs(ret5d).toFixed(1)}%趋势${ret5d > 0 ? "偏强" : "偏弱"}`);
   }
-  if (Math.abs(bias20) > 10) {
+  if (Math.abs(bias20) > stCfg.bias20Deviation) {
     riskFactors.push(`偏离20日线${bias20 > 0 ? "+" : ""}${bias20.toFixed(1)}%${bias20 > 0 ? "仍偏高" : "仍偏低"}`);
   }
   if (rsi > cfg.rsi.overbought) riskFactors.push(`RSI${rsi.toFixed(1)}偏高`);
@@ -245,18 +250,19 @@ export function recalcFromHistory(
   const addLow = levels.addZoneLow;
   const addHigh = levels.addZoneHigh;
   const stopLoss = levels.stopLoss;
+  const ezCfg = riskCfg.entryZone;
   let entryZone = "";
-  if (riskScore >= cfg.riskScore.veryHigh) {
-    entryZone = "风险过高，建议清仓或空仓观望";
-  } else if (riskScore >= cfg.riskScore.high) {
-    entryZone = "风险偏高，建议不再加仓；持仓可继续持有，等待风险释放";
-  } else if (riskScore >= 30) {
-    entryZone = `可持有，回调至 ${addLow.toFixed(1)}-${addHigh.toFixed(1)} 可考虑加仓；跌破 ${stopLoss.toFixed(1)} 止损`;
+  if (riskScore >= ezCfg.veryHighThreshold) {
+    entryZone = ezCfg.veryHighText;
+  } else if (riskScore >= ezCfg.highThreshold) {
+    entryZone = ezCfg.highText;
+  } else if (riskScore >= ezCfg.mediumThreshold) {
+    entryZone = ezCfg.mediumText(addLow, addHigh, stopLoss);
   } else {
-    entryZone = `相对安全，${stopLoss.toFixed(1)}-${addLow.toFixed(1)} 适合加仓，跌破 ${stopLoss.toFixed(1)} 止损`;
+    entryZone = ezCfg.lowText(stopLoss, addLow);
   }
 
-  const signalStats = backtestDivergence(prices, { horizonDays: 5, minSampleSize: 10 });
+  const signalStats = backtestDivergence(prices, riskCfg.divergence);
   const warnings = calcEarlyWarnings({
     prices,
     vols: volumes,

@@ -10,6 +10,7 @@
 
 import { calcMA } from "./indicators";
 import { getLevelMultipliers } from "./ticker";
+import { getLevelsConfig } from "./config/levels-config";
 
 export interface KeyLevels {
   support: number;      // 支撑位
@@ -32,7 +33,9 @@ interface Swing {
   vol: number;
 }
 
-function findSignificantSwings(prices: number[], volumes: number[], window = 3): Swing[] {
+function findSignificantSwings(prices: number[], volumes: number[]): Swing[] {
+  const cfg = getLevelsConfig();
+  const window = cfg.swingWindow;
   const n = prices.length;
   if (n < window * 2 + 1) return [];
 
@@ -51,20 +54,21 @@ function findSignificantSwings(prices: number[], volumes: number[], window = 3):
     }
   }
 
-  // 只保留成交量不低于均量 90% 的波段高低点，确保是“真金白银”砸出来的位置
-  let significant = rawSwings.filter((s) => s.vol >= avgVol * 0.9);
-  if (significant.length < 4) {
+  // 只保留成交量不低于均量一定比例的低成交量过滤，确保是“真金白银”砸出来的位置
+  let significant = rawSwings.filter((s) => s.vol >= avgVol * cfg.volumeFilterRatio);
+  if (significant.length < cfg.minSignificantSwings) {
     significant = rawSwings;
   }
   return significant;
 }
 
 function maBasedLevels(prices: number[], currentPrice: number | undefined, ticker: string, sector?: string): KeyLevels {
+  const cfg = getLevelsConfig();
   const m = getLevelMultipliers(ticker, sector);
   const ma10 = calcMA(prices, 10);
   const ma20 = calcMA(prices, 20);
-  const recentLow = Math.min(...prices.slice(-20));
-  const recentHigh = Math.max(...prices.slice(-20));
+  const recentLow = Math.min(...prices.slice(-cfg.recentWindow));
+  const recentHigh = Math.max(...prices.slice(-cfg.recentWindow));
 
   let support = Math.max(ma10 * (1 - m.supportDist), recentLow);
   let resistance = Math.min(calcMA(prices, 5) * (1 + m.resistanceDist), recentHigh);
@@ -117,17 +121,18 @@ export function calcKeyLevels(
         addZoneHigh: round(support * (1 + m.addZoneDist)),
       };
     }
-    const support = close * 0.95;
-    const resistance = close * 1.05;
+    const fb = getLevelsConfig().fallback;
+    const support = close * fb.support;
+    const resistance = close * fb.resistance;
     return {
       support: round(support),
       resistance: round(resistance),
       addPrice: round(support),
       reducePrice: round(resistance),
-      exitPrice: round(support * 0.90),
-      stopLoss: round(support * 0.97),
-      addZoneLow: round(support * 0.98),
-      addZoneHigh: round(support * 1.02),
+      exitPrice: round(support * fb.exit),
+      stopLoss: round(support * fb.stopLoss),
+      addZoneLow: round(support * fb.addZoneLow),
+      addZoneHigh: round(support * fb.addZoneHigh),
     };
   }
 
@@ -136,13 +141,14 @@ export function calcKeyLevels(
     return maBasedLevels(prices, currentPrice, t, sector);
   }
 
-  const lookback = Math.min(prices.length, 90);
+  const cfg = getLevelsConfig();
+  const lookback = Math.min(prices.length, cfg.lookbackDays);
   const recentPrices = prices.slice(-lookback);
   const recentVolumes = volumes.slice(-lookback);
   const current = currentPrice ?? recentPrices[recentPrices.length - 1];
 
   const swings = findSignificantSwings(recentPrices, recentVolumes);
-  if (swings.length < 3) {
+  if (swings.length < cfg.minSwings) {
     return maBasedLevels(prices, currentPrice, t, sector);
   }
 
@@ -150,28 +156,28 @@ export function calcKeyLevels(
   const highs = swings.filter((s) => s.type === "high").map((s) => s.price).sort((a, b) => a - b);
 
   // 支撑位：当前价下方最近的一个显著低点
-  let support = maxBelow(lows, current * 1.005) ?? Math.min(current, Math.min(...recentPrices)) * 0.98;
+  let support = maxBelow(lows, current * cfg.searchAboveRatio) ?? Math.min(current, Math.min(...recentPrices)) * cfg.nextLowFallback;
   // 压力位：当前价上方最近的一个显著高点
-  let resistance = minAbove(highs, current * 0.995) ?? Math.max(current, Math.max(...recentPrices)) * 1.02;
+  let resistance = minAbove(highs, current * cfg.searchBelowRatio) ?? Math.max(current, Math.max(...recentPrices)) * cfg.nextHighFallback;
 
   // 已经向上突破：原压力变支撑，压力位上移到下一档
-  if (current > resistance * 1.01) {
+  if (current > resistance * cfg.breakthroughRatio) {
     support = resistance;
-    const nextHigh = minAbove(highs, current * 1.005);
-    resistance = nextHigh ?? Math.max(current, Math.max(...recentPrices)) * 1.03;
+    const nextHigh = minAbove(highs, current * cfg.searchAboveRatio);
+    resistance = nextHigh ?? Math.max(current, Math.max(...recentPrices)) * cfg.nextHighFallback;
   }
 
   // 已经向下跌破：原支撑变压力，支撑位下移到下一档
-  if (current < support * 0.99) {
+  if (current < support * cfg.breakdownRatio) {
     resistance = support;
-    const nextLow = maxBelow(lows, current * 0.995);
-    support = nextLow ?? Math.min(current, Math.min(...recentPrices)) * 0.97;
+    const nextLow = maxBelow(lows, current * cfg.searchBelowRatio);
+    support = nextLow ?? Math.min(current, Math.min(...recentPrices)) * cfg.nextLowFallback;
   }
 
-  // 如果支撑/压力离得太近（<3%），扩展开来，避免可操作空间过小
-  if (resistance / support < 1.03) {
-    const nextHigh = minAbove(highs, resistance * 1.005);
-    resistance = nextHigh ?? resistance * 1.04;
+  // 如果支撑/压力离得太近，扩展开来，避免可操作空间过小
+  if (resistance / support < cfg.proximityThreshold) {
+    const nextHigh = minAbove(highs, resistance * cfg.searchAboveRatio);
+    resistance = nextHigh ?? resistance * cfg.proximityExpandRatio;
   }
 
   const stopLoss = support * (1 - (m?.stopLossDist ?? 0.02));
