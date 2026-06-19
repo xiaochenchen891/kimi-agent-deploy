@@ -1,3 +1,5 @@
+import { getIndicatorPeriods } from "@/lib/config/indicator-periods-config";
+
 /**
  * 技术信号历史概率统计
  *
@@ -31,7 +33,7 @@ export interface BacktestOptions {
   minSampleSize?: number; // 少于该次数则认为样本不足，默认 10
 }
 
-function calcRSISeries(prices: number[], period = 14): (number | null)[] {
+function calcRSISeries(prices: number[], period = getIndicatorPeriods().rsi): (number | null)[] {
   const n = prices.length;
   const rsi: (number | null)[] = new Array(n).fill(null);
   if (n < period + 1) return rsi;
@@ -62,12 +64,13 @@ function calcEMA(prices: number[], span: number): number[] {
 }
 
 function calcMACDSeries(prices: number[]): number[] {
+  const cfg = getIndicatorPeriods().macd;
   const n = prices.length;
-  if (n < 26) return new Array(n).fill(0);
-  const ema12 = calcEMA(prices, 12);
-  const ema26 = calcEMA(prices, 26);
+  if (n < cfg.slow) return new Array(n).fill(0);
+  const ema12 = calcEMA(prices, cfg.fast);
+  const ema26 = calcEMA(prices, cfg.slow);
   const dif = ema12.map((v, i) => v - ema26[i]);
-  const dea = calcEMA(dif, 9);
+  const dea = calcEMA(dif, cfg.signal);
   return dif.map((v, i) => v - dea[i]);
 }
 

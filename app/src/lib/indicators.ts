@@ -3,6 +3,8 @@
  * 所有函数均为纯函数，便于单元测试和在 Web Worker 中运行。
  */
 
+import { getIndicatorPeriods } from "@/lib/config/indicator-periods-config";
+
 export function calcMA(prices: number[], n: number): number {
   return prices.slice(-n).reduce((a, b) => a + b, 0) / Math.min(n, prices.length);
 }
@@ -16,7 +18,7 @@ export function calcEMA(prices: number[], n: number): number[] {
   return out;
 }
 
-export function calcRSI(prices: number[], period = 14): number {
+export function calcRSI(prices: number[], period = getIndicatorPeriods().rsi): number {
   if (prices.length < 2) return 50;
   let gains = 0;
   let losses = 0;
@@ -34,10 +36,14 @@ export function calcRSI(prices: number[], period = 14): number {
   return 100 - 100 / (1 + avgGain / avgLoss);
 }
 
-export function calcMACD(prices: number[]): number {
-  if (prices.length < 26) return 0;
-  const e12 = calcEMA(prices, 12);
-  const e26 = calcEMA(prices, 26);
+export function calcMACD(
+  prices: number[],
+  fast = getIndicatorPeriods().macd.fast,
+  slow = getIndicatorPeriods().macd.slow,
+): number {
+  if (prices.length < slow) return 0;
+  const e12 = calcEMA(prices, fast);
+  const e26 = calcEMA(prices, slow);
   return e12[e12.length - 1] - e26[e26.length - 1];
 }
 
@@ -50,12 +56,17 @@ export interface MACDFull {
   prevHist?: number;
 }
 
-export function calcMACDFull(prices: number[]): MACDFull {
-  if (prices.length < 26) return { dif: 0, dea: 0, hist: 0 };
-  const e12 = calcEMA(prices, 12);
-  const e26 = calcEMA(prices, 26);
+export function calcMACDFull(
+  prices: number[],
+  fast = getIndicatorPeriods().macd.fast,
+  slow = getIndicatorPeriods().macd.slow,
+  signal = getIndicatorPeriods().macd.signal,
+): MACDFull {
+  if (prices.length < slow) return { dif: 0, dea: 0, hist: 0 };
+  const e12 = calcEMA(prices, fast);
+  const e26 = calcEMA(prices, slow);
   const dif = e12.map((v, i) => v - e26[i]);
-  const dea = calcEMA(dif, 9);
+  const dea = calcEMA(dif, signal);
   const hist = dif.map((v, i) => v - dea[i]);
   const last = hist.length - 1;
   return {
@@ -103,9 +114,9 @@ export function calcKDJ(
   closes: number[],
   highs: number[],
   lows: number[],
-  n = 9,
-  m1 = 3,
-  m2 = 3,
+  n = getIndicatorPeriods().kdj.n,
+  m1 = getIndicatorPeriods().kdj.m1,
+  m2 = getIndicatorPeriods().kdj.m2,
 ): KDJResult {
   if (closes.length < n || highs.length < n || lows.length < n) {
     return { k: 50, d: 50, j: 50 };
@@ -140,8 +151,9 @@ export function calcOBV(closes: number[], volumes: number[]): OBVResult {
     obvSeries.push(obvSeries[i - 1] + sign * volumes[i]);
   }
   const obv = obvSeries[obvSeries.length - 1];
-  const obvMa5 = obvSeries.slice(-5).reduce((a, b) => a + b, 0) / Math.min(5, obvSeries.length);
-  const obvMa10 = obvSeries.slice(-10).reduce((a, b) => a + b, 0) / Math.min(10, obvSeries.length);
+  const obvCfg = getIndicatorPeriods().obv;
+  const obvMa5 = obvSeries.slice(-obvCfg.maShort).reduce((a, b) => a + b, 0) / Math.min(obvCfg.maShort, obvSeries.length);
+  const obvMa10 = obvSeries.slice(-obvCfg.maLong).reduce((a, b) => a + b, 0) / Math.min(obvCfg.maLong, obvSeries.length);
   return { obv, obvMa5, obvMa10 };
 }
 
@@ -152,7 +164,7 @@ export interface DMIResult {
   adxr: number;
 }
 
-export function calcDMI(highs: number[], lows: number[], closes: number[], n = 14): DMIResult {
+export function calcDMI(highs: number[], lows: number[], closes: number[], n = getIndicatorPeriods().dmi): DMIResult {
   if (highs.length < n + 1 || lows.length < n + 1 || closes.length < n + 1) {
     return { pdi: 0, mdi: 0, adx: 0, adxr: 0 };
   }
@@ -223,21 +235,21 @@ export function detectKDJCross(kSeries: number[], dSeries: number[]): "golden" |
   return "none";
 }
 
-export function calcBBPos(prices: number[]): number {
-  const window = prices.slice(-20);
+export function calcBBPos(prices: number[], cfg = getIndicatorPeriods().bollinger): number {
+  const window = prices.slice(-cfg.window);
   if (window.length < 5) return 50;
   const ma = window.reduce((a, b) => a + b, 0) / window.length;
   const std = Math.sqrt(window.reduce((s, x) => s + Math.pow(x - ma, 2), 0) / window.length);
-  const upper = ma + 2 * std;
-  const lower = ma - 2 * std;
+  const upper = ma + cfg.stdMultiplier * std;
+  const lower = ma - cfg.stdMultiplier * std;
   if (upper === lower) return 50;
   return Math.max(0, Math.min(100, ((prices[prices.length - 1] - lower) / (upper - lower)) * 100));
 }
 
-export function calcVolRatio(volumes: number[]): number {
+export function calcVolRatio(volumes: number[], period = getIndicatorPeriods().volRatio): number {
   if (volumes.length < 2) return 1;
   const today = volumes[volumes.length - 1];
-  const avg5 = volumes.slice(-6, -1).reduce((a, b) => a + b, 0) / Math.min(5, volumes.length - 1) || 1;
+  const avg5 = volumes.slice(-period - 1, -1).reduce((a, b) => a + b, 0) / Math.min(period, volumes.length - 1) || 1;
   return avg5 === 0 ? 1 : today / avg5;
 }
 
