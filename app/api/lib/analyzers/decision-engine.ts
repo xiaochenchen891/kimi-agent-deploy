@@ -11,6 +11,7 @@ import type { FundamentalAnalysis } from "./fundamental";
 import { arbitrateSignals } from "./arbitrator";
 import { checkDataQuality } from "@/lib/data-quality";
 import { getAdaptiveDecisionWeights, type DecisionWeights, type InvestmentStyle, DEFAULT_DECISION_WEIGHTS } from "@/lib/config/decision-config";
+import { getDecisionEngineConfig } from "../config/decision-engine-config";
 
 export type { ActionType, DecisionOutput } from "@/types/decision";
 
@@ -50,64 +51,41 @@ function getActionWeights(
  *   - 清仓：趋势走坏时离场。
  */
 function actionFromScore(score: number, userPct: number): { action: ActionType; label: string; targetPct: number } {
-  // 强烈看多：满仓阈值放宽到 90%
-  if (score >= 80) {
-    if (userPct >= 90) {
-      return { action: "hold", label: "持有（已重仓，上升趋势中拿住）", targetPct: userPct };
+  const cfg = getDecisionEngineConfig();
+  for (const band of cfg.actionBands) {
+    if (score >= band.minScore) {
+      if (userPct >= band.fullPositionCap) {
+        if (band.action === "hold" && band.reducePct) {
+          return {
+            action: "reduce",
+            label: band.fullPositionLabel,
+            targetPct: Math.max(band.reduceFloor ?? 0, userPct - band.reducePct),
+          };
+        }
+        return { action: "hold", label: band.fullPositionLabel, targetPct: userPct };
+      }
+      if (band.action === "hold") {
+        return { action: "hold", label: band.label, targetPct: userPct };
+      }
+      return {
+        action: band.action,
+        label: band.label,
+        targetPct: Math.min(band.maxTarget, userPct + band.addPct),
+      };
     }
-    return { action: "strong_buy", label: "强烈加仓", targetPct: Math.min(95, userPct + 30) };
   }
 
-  // 看多：满仓阈值放宽到 85%
-  if (score >= 65) {
-    if (userPct >= 85) {
-      return { action: "hold", label: "持有（仓位已足，上升趋势中拿住）", targetPct: userPct };
-    }
-    return { action: "buy", label: "加仓（买回做T仓位）", targetPct: Math.min(85, userPct + 20) };
-  }
-
-  // 中性偏多：只有极高仓位才做 T
-  if (score >= 55) {
-    if (userPct >= 90) {
-      return { action: "reduce", label: "减仓（做T锁住利润）", targetPct: Math.max(50, userPct - 20) };
-    }
-    return { action: "hold", label: "持有观望", targetPct: userPct };
-  }
-
-  // 震荡：仓位较高时减仓
-  if (score >= 50) {
-    if (userPct >= 85) {
-      return { action: "reduce", label: "减仓（做T锁住利润）", targetPct: Math.max(45, userPct - 20) };
-    }
-    return { action: "hold", label: "持有观望", targetPct: userPct };
-  }
-
-  // 中性偏弱
-  if (score >= 45) {
-    if (userPct >= 80) {
-      return { action: "reduce", label: "减仓（降低风险）", targetPct: Math.max(40, userPct - 25) };
-    }
-    return { action: "hold", label: "持有观望", targetPct: userPct };
-  }
-
-  // 偏空
-  if (score >= 35) {
-    if (userPct >= 70) {
-      return { action: "reduce", label: "减仓（降低风险）", targetPct: Math.max(30, userPct - 25) };
-    }
-    return { action: "hold", label: "持有观望", targetPct: userPct };
-  }
-
-  // 看空
+  // 看空：有持仓清仓，无持仓观望
   if (userPct > 0) {
-    return { action: "sell", label: "清仓", targetPct: 0 };
+    return { action: "sell", label: cfg.actionLabels.sell, targetPct: 0 };
   }
-  return { action: "hold", label: "空仓观望", targetPct: 0 };
+  return { action: "hold", label: cfg.actionLabels.hold, targetPct: 0 };
 }
 
 function riskLevelFromScore(score: number, techScore: number): "low" | "medium" | "high" {
-  if (score >= 70 && techScore >= 50) return "low";
-  if (score <= 30 || techScore <= 30) return "high";
+  const cfg = getDecisionEngineConfig().compositeRiskLevels;
+  if (score >= cfg.low.score && techScore >= cfg.low.techScore) return "low";
+  if (score <= cfg.high.score || techScore <= cfg.high.techScore) return "high";
   return "medium";
 }
 
@@ -124,8 +102,9 @@ function moreConservativeAction(a: ActionType, b: ActionType): ActionType {
 }
 
 function riskLevelFromRiskScore(riskScore: number): "low" | "medium" | "high" {
-  if (riskScore >= 70) return "high";
-  if (riskScore <= 30) return "low";
+  const cfg = getDecisionEngineConfig().riskLevels;
+  if (riskScore >= cfg.high) return "high";
+  if (riskScore <= cfg.low) return "low";
   return "medium";
 }
 
@@ -135,23 +114,13 @@ function maxRiskLevel(a: "low" | "medium" | "high", b: "low" | "medium" | "high"
 }
 
 function getActionLabel(action: ActionType): string {
-  switch (action) {
-    case "strong_buy":
-      return "强烈加仓";
-    case "buy":
-      return "加仓";
-    case "hold":
-      return "持有观望";
-    case "reduce":
-      return "减仓";
-    case "sell":
-      return "清仓";
-  }
+  return getDecisionEngineConfig().actionLabels[action];
 }
 
 function directionFromScore(score: number): "bullish" | "bearish" | "neutral" {
-  if (score >= 60) return "bullish";
-  if (score <= 40) return "bearish";
+  const cfg = getDecisionEngineConfig().directionThresholds;
+  if (score >= cfg.bullish) return "bullish";
+  if (score <= cfg.bearish) return "bearish";
   return "neutral";
 }
 
@@ -204,10 +173,11 @@ function makeFactors(
 }
 
 function buildConflictWarning(dim: { technical: number; sentiment: number; fundamental: number }): string | undefined {
+  const cfg = getDecisionEngineConfig().conflictWarning;
   const scores = [dim.technical, dim.sentiment, dim.fundamental];
   const spread = Math.max(...scores) - Math.min(...scores);
-  if (spread > 40) {
-    return `技术/情绪/基本面信号分歧较大（极差 ${spread.toFixed(0)} 分），建议降低仓位或观望`;
+  if (spread > cfg.spreadThreshold) {
+    return cfg.template(spread);
   }
   return undefined;
 }
@@ -222,6 +192,7 @@ function checkRisk(
   close: number,
   riskContext: RiskContext | undefined
 ): DecisionOutput["riskCheck"] {
+  const cfg = getDecisionEngineConfig().riskCheck;
   const result: DecisionOutput["riskCheck"] = {
     riskScore: riskContext?.riskScore ?? 0,
     warningLabels: [],
@@ -231,7 +202,7 @@ function checkRisk(
   };
 
   if (!riskContext) {
-    result.messages.push("未传入风控上下文，建议结合个股预警与组合仓位综合判断");
+    result.messages.push(cfg.noContextMessage);
     return result;
   }
 
@@ -242,38 +213,38 @@ function checkRisk(
 
   // 1. 关键警告：建议保守化
   if (hasCritical) {
-    result.messages.push(`检测到关键风险：${criticalTypes.join("、")}，建议优先考虑风控`);
-    if (["strong_buy", "buy", "hold"].includes(action)) {
-      result.suggestedAction = "reduce";
-      result.suggestedTargetPct = Math.max(20, userPositionPct - 25);
-      result.messages.push("原始建议偏多，但关键风险信号下建议先减仓避险");
+    result.messages.push(cfg.critical.messageTemplate(criticalTypes));
+    if (cfg.critical.actionsToModify.includes(action)) {
+      result.suggestedAction = cfg.critical.targetAction;
+      result.suggestedTargetPct = Math.max(cfg.critical.floorPct, userPositionPct - cfg.critical.reduceBy);
+      result.messages.push(cfg.critical.followUpMessage);
     }
   }
 
   // 2. 风险分偏高：限制加仓
-  if (riskContext.riskScore >= 85) {
-    result.messages.push(`个股风险分 ${riskContext.riskScore} 极高，建议清仓或空仓观望`);
-    result.suggestedAction = "sell";
+  if (riskContext.riskScore >= cfg.riskScore.extreme.threshold) {
+    result.messages.push(cfg.riskScore.extreme.messageTemplate(riskContext.riskScore));
+    result.suggestedAction = cfg.riskScore.extreme.action;
     result.suggestedTargetPct = 0;
-  } else if (riskContext.riskScore >= 70) {
-    result.messages.push(`个股风险分 ${riskContext.riskScore} 偏高，建议不再加仓`);
-    if (["strong_buy", "buy"].includes(result.suggestedAction)) {
-      result.suggestedAction = "hold";
+  } else if (riskContext.riskScore >= cfg.riskScore.high.threshold) {
+    result.messages.push(cfg.riskScore.high.messageTemplate(riskContext.riskScore));
+    if (cfg.riskScore.high.actionsToOverride.includes(result.suggestedAction)) {
+      result.suggestedAction = cfg.riskScore.high.action;
       result.suggestedTargetPct = userPositionPct;
     }
   }
 
   // 3. 组合仓位上限
-  const maxTotal = riskContext.maxTotalPositionPct ?? 90;
+  const maxTotal = riskContext.maxTotalPositionPct ?? cfg.defaultMaxTotalPositionPct;
   if (riskContext.totalPositionPct > maxTotal) {
-    result.messages.push(`组合仓位 ${riskContext.totalPositionPct}% 已超过 ${maxTotal}% 上限，建议优先减仓`);
+    result.messages.push(cfg.overLimitMessage(riskContext.totalPositionPct, maxTotal));
     if (!["sell", "reduce"].includes(result.suggestedAction)) {
       result.suggestedAction = "reduce";
       result.suggestedTargetPct = Math.max(0, userPositionPct - (riskContext.totalPositionPct - maxTotal));
     }
   } else if (riskContext.totalPositionPct + (result.suggestedTargetPct - userPositionPct) > maxTotal) {
     const cap = Math.max(0, maxTotal - riskContext.totalPositionPct + userPositionPct);
-    result.messages.push(`若按建议加仓将突破组合仓位上限 ${maxTotal}%，建议目标仓位不超过 ${cap}%`);
+    result.messages.push(cfg.wouldExceedMessage(maxTotal, cap));
     result.suggestedTargetPct = Math.min(result.suggestedTargetPct, cap);
     if (result.suggestedTargetPct <= userPositionPct && result.suggestedAction === "buy") {
       result.suggestedAction = "hold";
@@ -282,7 +253,7 @@ function checkRisk(
 
   // 4. 止损价触发
   if (riskContext.stopLossPrice && close > 0 && close <= riskContext.stopLossPrice && userPositionPct > 0) {
-    result.messages.push(`当前价 ${close.toFixed(2)} 已触及/跌破止损价 ${riskContext.stopLossPrice.toFixed(2)}`);
+    result.messages.push(cfg.stopLossMessage(close, riskContext.stopLossPrice));
     result.suggestedAction = "sell";
     result.suggestedTargetPct = 0;
   }
@@ -297,31 +268,31 @@ function applyMarketStress(
   marketStress: MarketStress | undefined
 ): DecisionOutput["riskCheck"] {
   if (!marketStress) return riskCheck;
+  const cfg = getDecisionEngineConfig().marketStress;
   const result = { ...riskCheck };
 
   if (marketStress.level === "extreme") {
-    result.messages.push(`市场处于极端状态：${marketStress.reasons.join("；")}`);
-    result.messages.push("极端行情下建议空仓或大幅减仓观望，避免左侧加仓");
+    result.messages.push(...cfg.extreme.messages(marketStress.reasons));
     if (userPositionPct > 0) {
-      result.suggestedAction = "reduce";
-      result.suggestedTargetPct = Math.min(result.suggestedTargetPct, Math.max(0, userPositionPct - 50));
+      result.suggestedAction = cfg.extreme.nonEmptyAction;
+      result.suggestedTargetPct = Math.min(result.suggestedTargetPct, Math.max(0, userPositionPct - cfg.extreme.reduceBy));
     } else {
-      result.suggestedAction = "hold";
+      result.suggestedAction = cfg.extreme.emptyAction;
       result.suggestedTargetPct = 0;
     }
   } else if (marketStress.level === "elevated") {
-    result.messages.push(`市场状态紧张：${marketStress.reasons.join("；")}`);
-    if (["strong_buy", "buy"].includes(result.suggestedAction)) {
-      result.messages.push("市场紧张时建议暂停加仓，待情绪稳定后再决策");
-      result.suggestedAction = "hold";
+    result.messages.push(cfg.elevated.messageTemplate(marketStress.reasons));
+    if (cfg.elevated.actionsToOverride.includes(result.suggestedAction)) {
+      result.messages.push(cfg.elevated.followUpMessage);
+      result.suggestedAction = cfg.elevated.overrideAction;
       result.suggestedTargetPct = userPositionPct;
     }
   }
 
   if (marketStress.individualLimitMove) {
-    result.messages.push("个股触及涨跌停，波动剧烈，不建议追涨/抄底");
-    if (["strong_buy", "buy"].includes(result.suggestedAction)) {
-      result.suggestedAction = "hold";
+    result.messages.push(cfg.individualLimitMove.message);
+    if (cfg.individualLimitMove.actionsToOverride.includes(result.suggestedAction)) {
+      result.suggestedAction = cfg.individualLimitMove.overrideAction;
       result.suggestedTargetPct = userPositionPct;
     }
   }
@@ -344,20 +315,25 @@ export function makeDecision(input: DecisionInput): DecisionOutput {
   const decision = actionFromScore(compositeScore, userPositionPct);
 
   // 根据风险厌恶微调仓位
+  const deCfg = getDecisionEngineConfig();
   let targetPositionPct = decision.targetPct;
   if (riskTolerance === "low") {
-    targetPositionPct = Math.max(0, targetPositionPct * 0.7);
+    targetPositionPct = Math.max(0, targetPositionPct * deCfg.riskToleranceMultipliers.low);
   } else if (riskTolerance === "high") {
-    targetPositionPct = Math.min(100, targetPositionPct * 1.15);
+    targetPositionPct = Math.min(100, targetPositionPct * deCfg.riskToleranceMultipliers.high);
   }
   targetPositionPct = Math.round(targetPositionPct);
 
   // 置信度：三维分歧越小，置信度越高
+  const confCfg = deCfg.confidence;
   const scores = [technical.score, sentiment.score, fundamental.score];
   const avg = scores.reduce((a, b) => a + b, 0) / scores.length;
   const variance = scores.reduce((s, v) => s + Math.pow(v - avg, 2), 0) / scores.length;
-  const agreement = Math.max(0, 100 - Math.sqrt(variance) * 2);
-  let confidence = Math.round(agreement * 0.6 + (compositeScore > 50 ? compositeScore : 100 - compositeScore) * 0.4);
+  const agreement = Math.max(0, 100 - Math.sqrt(variance) * confCfg.varianceMultiplier);
+  let confidence = Math.round(
+    agreement * confCfg.scoreWeight +
+      (compositeScore > 50 ? compositeScore : 100 - compositeScore) * confCfg.inverseScoreWeight
+  );
 
   const factors = makeFactors(technical, sentiment, fundamental, riskContext, weights);
   const conflictWarning = buildConflictWarning({ technical: technical.score, sentiment: sentiment.score, fundamental: fundamental.score });
@@ -377,17 +353,18 @@ export function makeDecision(input: DecisionInput): DecisionOutput {
   // 数据质量：不健康时进一步压低置信度
   const effectiveDataQuality = dataQuality ?? checkDataQuality({ ticker: "", prices: [], volumes: [], close, ret1d: 0, sourceCount: 1 });
   if (!effectiveDataQuality.healthy) {
-    confidence = Math.round(confidence * 0.7);
+    confidence = Math.round(confidence * confCfg.dataQualityPenalty);
   }
 
   let riskCheck = checkRisk(decision.action, targetPositionPct, userPositionPct, close, riskContext);
   riskCheck = applyMarketStress(riskCheck, userPositionPct, marketStress);
 
   // 信号一致性极差时，追加风险提示
-  if (arbitration.consistencyScore < 50) {
-    riskCheck.messages.push(`信号一致性仅 ${arbitration.consistencyScore}%，${arbitration.reasons[0] ?? "多维度方向冲突"}`);
-    if (!["sell", "reduce"].includes(riskCheck.suggestedAction)) {
-      riskCheck.suggestedAction = "hold";
+  const consistencyCfg = deCfg.consistencyWarning;
+  if (arbitration.consistencyScore < consistencyCfg.threshold) {
+    riskCheck.messages.push(consistencyCfg.messageTemplate(arbitration.consistencyScore, arbitration.reasons[0]));
+    if (!consistencyCfg.actionsToReset.includes(riskCheck.suggestedAction)) {
+      riskCheck.suggestedAction = consistencyCfg.resetAction;
       riskCheck.suggestedTargetPct = userPositionPct;
     }
   }
@@ -435,14 +412,15 @@ export function makeDecision(input: DecisionInput): DecisionOutput {
   }
   const finalActionLabel = finalAction === decision.action ? decision.label : getActionLabel(finalAction);
 
+  const triggerCfg = deCfg.triggers;
   const trigger =
     finalAction === "buy" || finalAction === "strong_buy"
-      ? `价格回调至 ${technical.levels.addPrice.toFixed(2)} 附近或放量突破 ${technical.levels.resistance.toFixed(2)} 时加仓，买回之前做T卖出的仓位`
+      ? triggerCfg[finalAction](technical.levels)
       : finalAction === "reduce"
-      ? `价格涨至 ${technical.levels.reducePrice.toFixed(2)} 附近可减仓做T，守住利润；若跌破 ${technical.levels.stopLoss.toFixed(2)} 则进一步减仓止损`
+      ? triggerCfg.reduce(technical.levels)
       : finalAction === "sell"
-      ? `价格跌破 ${technical.levels.exitPrice.toFixed(2)} 立即清仓止损`
-      : `当前仓位 ${userPositionPct}%，上升趋势中拿住，等待价格明确突破 ${technical.levels.resistance.toFixed(2)} 或回踩 ${technical.levels.addPrice.toFixed(2)} 再做T/加仓`;
+      ? triggerCfg.sell(technical.levels)
+      : triggerCfg.hold(technical.levels, userPositionPct);
 
   const riskLevel = maxRiskLevel(
     riskLevelFromScore(compositeScore, technical.score),
@@ -456,7 +434,7 @@ export function makeDecision(input: DecisionInput): DecisionOutput {
     finalAction,
     finalActionLabel,
     finalTargetPositionPct,
-    confidence: Math.max(5, Math.min(95, confidence)),
+    confidence: Math.max(confCfg.clamp.min, Math.min(confCfg.clamp.max, confidence)),
     riskLevel,
     compositeScore,
     dimension: {
