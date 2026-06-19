@@ -59,6 +59,12 @@ function lastTradeDateFromPrices(prices: number[], todayStr?: string, lastTradeD
   if (prices.length >= 30) {
     return { date: fmtDate(today), daysSince: 0 };
   }
+
+  // 完全没有历史数据时，不编造最近交易日，避免显示误导性的“距今 N 天”
+  if (prices.length === 0) {
+    return { date: "未知", daysSince: 999 };
+  }
+
   // 数据不足时，按缺失交易日数回推最近交易日，并计算与 today 的真实日历天数差
   const missingDays = Math.max(0, 30 - prices.length);
   let sub = 0;
@@ -79,10 +85,14 @@ export function checkDataQuality(input: DataQualityInput): DataQualityReport {
   const { prices, volumes, close, ret1d, sourceCount = 1, priceDiscrepancy } = input;
 
   // 1. 长度不足
-  if (prices.length < 30) {
+  if (prices.length === 0) {
+    issues.push("未获取到历史行情数据，请检查股票代码或 Tushare 接口");
+  } else if (prices.length < 30) {
     issues.push(`历史价格仅 ${prices.length} 天，不足 30 天，指标可靠性下降`);
   }
-  if (volumes.length < 30) {
+  if (volumes.length === 0) {
+    issues.push("未获取到历史成交量数据");
+  } else if (volumes.length < 30) {
     issues.push(`历史成交量仅 ${volumes.length} 天，不足 30 天`);
   }
 
