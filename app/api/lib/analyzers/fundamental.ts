@@ -3,6 +3,8 @@
  * 基于 Tushare 财务指标计算公司基本面与行业相对评分。
  */
 
+import { getFundamentalScoringConfig } from "../config/fundamental-scoring-config";
+
 export interface FundamentalData {
   ticker: string;
   name?: string;
@@ -54,36 +56,39 @@ function safeNum(n: number | undefined | null): number | null {
 }
 
 export function analyzeFundamental(data: FundamentalData | null): FundamentalAnalysis {
+  const cfg = getFundamentalScoringConfig();
+
   if (!data || !data.latestIndicator) {
     return {
-      score: 50,
-      growthScore: 50,
-      qualityScore: 50,
-      valueScore: 50,
+      score: cfg.neutralScore,
+      growthScore: cfg.neutralScore,
+      qualityScore: cfg.neutralScore,
+      valueScore: cfg.neutralScore,
       evidence: ["暂无最新财务指标，基本面按中性处理"],
     };
   }
 
   const ind = data.latestIndicator;
   const evidence: string[] = [];
-  let growthScore = 50;
-  let qualityScore = 50;
-  let valueScore = 50;
+  let growthScore = cfg.neutralScore;
+  let qualityScore = cfg.neutralScore;
+  let valueScore = cfg.neutralScore;
 
   // 成长性
   const salesYoy = safeNum(ind.qSalesYoy);
   const profitYoy = safeNum(ind.qProfitYoy);
   const opProfitYoy = safeNum(ind.qOpProfitYoy);
 
+  const g = cfg.growth;
   if (salesYoy !== null && profitYoy !== null) {
-    if (profitYoy > 30 && salesYoy > 20) {
-      growthScore += 20;
+    if (profitYoy > g.salesProfit.high.profitYoyMin && salesYoy > g.salesProfit.high.salesYoyMin) {
+      growthScore += g.salesProfit.high.delta;
       evidence.push(`高成长：营收同比 ${salesYoy.toFixed(1)}%，净利润同比 ${profitYoy.toFixed(1)}%`);
-    } else if (profitYoy > 10 && salesYoy > 0) {
-      growthScore += 10;
+    } else if (profitYoy > g.salesProfit.medium.profitYoyMin && salesYoy > g.salesProfit.medium.salesYoyMin) {
+      growthScore += g.salesProfit.medium.delta;
       evidence.push(`稳健增长：营收同比 ${salesYoy.toFixed(1)}%，净利润同比 ${profitYoy.toFixed(1)}%`);
-    } else if (profitYoy < -10 || salesYoy < -10) {
-      growthScore -= 15;
+    } else if (profitYoy < g.salesProfit.low.profitYoyMax || salesYoy < g.salesProfit.low.salesYoyMax) {
+      growthScore += g.salesProfit.low.delta;
       evidence.push(`增长承压：营收同比 ${salesYoy.toFixed(1)}%，净利润同比 ${profitYoy.toFixed(1)}%`);
     } else {
       evidence.push(`增长平稳：营收同比 ${salesYoy.toFixed(1)}%，净利润同比 ${profitYoy.toFixed(1)}%`);
@@ -91,11 +96,11 @@ export function analyzeFundamental(data: FundamentalData | null): FundamentalAna
   }
 
   if (opProfitYoy !== null) {
-    if (opProfitYoy > 20) {
-      growthScore += 5;
+    if (opProfitYoy > g.opProfitYoy.good.min) {
+      growthScore += g.opProfitYoy.good.delta;
       evidence.push(`营业利润同比 ${opProfitYoy.toFixed(1)}%，经营质量较好`);
-    } else if (opProfitYoy < -15) {
-      growthScore -= 5;
+    } else if (opProfitYoy < g.opProfitYoy.bad.max) {
+      growthScore += g.opProfitYoy.bad.delta;
       evidence.push(`营业利润同比 ${opProfitYoy.toFixed(1)}%，主营承压`);
     }
   }
@@ -104,14 +109,14 @@ export function analyzeFundamental(data: FundamentalData | null): FundamentalAna
   const fc = data.forecast;
   if (fc && fc.pChangeMax !== undefined) {
     const mid = ((fc.pChangeMin ?? fc.pChangeMax) + fc.pChangeMax) / 2;
-    if (mid > 50) {
-      growthScore += 10;
+    if (mid > g.forecast.high.min) {
+      growthScore += g.forecast.high.delta;
       evidence.push(`业绩预告：净利润预增中值 ${mid.toFixed(1)}%，利好`);
-    } else if (mid > 20) {
-      growthScore += 5;
+    } else if (mid > g.forecast.medium.min) {
+      growthScore += g.forecast.medium.delta;
       evidence.push(`业绩预告：净利润预增中值 ${mid.toFixed(1)}%`);
-    } else if (mid < -20) {
-      growthScore -= 10;
+    } else if (mid < g.forecast.bad.max) {
+      growthScore += g.forecast.bad.delta;
       evidence.push(`业绩预告：净利润预减中值 ${Math.abs(mid).toFixed(1)}%，利空`);
     }
   }
@@ -119,29 +124,30 @@ export function analyzeFundamental(data: FundamentalData | null): FundamentalAna
   // 业绩快报
   const ex = data.express;
   if (ex && ex.profitYoy !== undefined) {
-    if (ex.profitYoy > 20) {
-      growthScore += 5;
+    if (ex.profitYoy > g.express.good.min) {
+      growthScore += g.express.good.delta;
       evidence.push(`业绩快报：净利润同比 ${ex.profitYoy.toFixed(1)}%`);
-    } else if (ex.profitYoy < -10) {
-      growthScore -= 5;
+    } else if (ex.profitYoy < g.express.bad.max) {
+      growthScore += g.express.bad.delta;
       evidence.push(`业绩快报：净利润同比 ${ex.profitYoy.toFixed(1)}%，承压`);
     }
   }
 
   // 盈利能力
+  const q = cfg.quality;
   const roe = safeNum(ind.roe);
   const gross = safeNum(ind.grossprofitMargin);
   const net = safeNum(ind.netprofitMargin);
 
   if (roe !== null) {
-    if (roe > 15) {
-      qualityScore += 15;
+    if (roe > q.roe.excellent.min) {
+      qualityScore += q.roe.excellent.delta;
       evidence.push(`ROE ${roe.toFixed(1)}%，盈利能力优秀`);
-    } else if (roe > 8) {
-      qualityScore += 7;
+    } else if (roe > q.roe.good.min) {
+      qualityScore += q.roe.good.delta;
       evidence.push(`ROE ${roe.toFixed(1)}%，盈利能力良好`);
-    } else if (roe < 3) {
-      qualityScore -= 10;
+    } else if (roe < q.roe.weak.max) {
+      qualityScore += q.roe.weak.delta;
       evidence.push(`ROE ${roe.toFixed(1)}%，盈利能力偏弱`);
     } else {
       evidence.push(`ROE ${roe.toFixed(1)}%`);
@@ -149,11 +155,11 @@ export function analyzeFundamental(data: FundamentalData | null): FundamentalAna
   }
 
   if (gross !== null && net !== null) {
-    if (gross > 30 && net > 10) {
-      qualityScore += 8;
+    if (gross > q.margins.excellent.grossMin && net > q.margins.excellent.netMin) {
+      qualityScore += q.margins.excellent.delta;
       evidence.push(`毛利率 ${gross.toFixed(1)}%、净利率 ${net.toFixed(1)}%，盈利空间充足`);
-    } else if (net < 3) {
-      qualityScore -= 5;
+    } else if (net < q.margins.weakNet.max) {
+      qualityScore += q.margins.weakNet.delta;
       evidence.push(`净利率 ${net.toFixed(1)}%，利润空间较薄`);
     }
   }
@@ -161,32 +167,33 @@ export function analyzeFundamental(data: FundamentalData | null): FundamentalAna
   // 行业对比
   const avg = data.industryAvg;
   if (avg && roe !== null && avg.roe !== undefined) {
-    if (roe > avg.roe * 1.2) {
-      qualityScore += 5;
+    if (roe > avg.roe * q.industryRoe.outperformRatio) {
+      qualityScore += q.industryRoe.delta;
       evidence.push(`ROE 高于行业平均 ${avg.roe.toFixed(1)}%`);
-    } else if (roe < avg.roe * 0.8) {
-      qualityScore -= 5;
+    } else if (roe < avg.roe * q.industryRoe.underperformRatio) {
+      qualityScore -= q.industryRoe.delta;
       evidence.push(`ROE 低于行业平均 ${avg.roe.toFixed(1)}%`);
     }
   }
   if (avg && profitYoy !== null && avg.qProfitYoy !== undefined) {
-    if (profitYoy > avg.qProfitYoy * 1.3) {
-      growthScore += 5;
+    if (profitYoy > avg.qProfitYoy * g.industryProfitYoy.outperformRatio) {
+      growthScore += g.industryProfitYoy.delta;
       evidence.push(`净利润增速显著高于行业平均 ${avg.qProfitYoy.toFixed(1)}%`);
     }
   }
 
   // 财务安全/现金流
+  const v = cfg.value;
   const debt = safeNum(ind.debtToAssets);
   const ocfps = safeNum(ind.ocfps);
   const eps = safeNum(ind.eps);
 
   if (debt !== null) {
-    if (debt < 50) {
-      valueScore += 10;
+    if (debt < v.debtToAssets.low.max) {
+      valueScore += v.debtToAssets.low.delta;
       evidence.push(`资产负债率 ${debt.toFixed(1)}%，财务结构稳健`);
-    } else if (debt > 70) {
-      valueScore -= 10;
+    } else if (debt > v.debtToAssets.high.min) {
+      valueScore += v.debtToAssets.high.delta;
       evidence.push(`资产负债率 ${debt.toFixed(1)}%，杠杆偏高`);
     } else {
       evidence.push(`资产负债率 ${debt.toFixed(1)}%`);
@@ -194,21 +201,21 @@ export function analyzeFundamental(data: FundamentalData | null): FundamentalAna
   }
 
   if (ocfps !== null && eps !== null && eps > 0) {
-    if (ocfps > eps * 0.8) {
-      valueScore += 10;
+    if (ocfps > eps * v.ocfps.strongRatio) {
+      valueScore += v.ocfps.positiveDelta;
       evidence.push(`每股经营现金流 ${ocfps.toFixed(2)} 元，盈利含金量高`);
     } else if (ocfps < 0) {
-      valueScore -= 10;
+      valueScore += v.ocfps.negativeDelta;
       evidence.push(`每股经营现金流为负，盈利质量存疑`);
     }
   }
 
-  growthScore = Math.max(5, Math.min(95, growthScore));
-  qualityScore = Math.max(5, Math.min(95, qualityScore));
-  valueScore = Math.max(5, Math.min(95, valueScore));
+  growthScore = Math.max(cfg.scoreClamp.min, Math.min(cfg.scoreClamp.max, growthScore));
+  qualityScore = Math.max(cfg.scoreClamp.min, Math.min(cfg.scoreClamp.max, qualityScore));
+  valueScore = Math.max(cfg.scoreClamp.min, Math.min(cfg.scoreClamp.max, valueScore));
 
-  // 综合分：成长 40% + 盈利质量 35% + 财务安全 25%
-  const score = Math.round(growthScore * 0.4 + qualityScore * 0.35 + valueScore * 0.25);
+  const w = cfg.dimensionWeights;
+  const score = Math.round(growthScore * w.growth + qualityScore * w.quality + valueScore * w.value);
 
   return {
     score,
