@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getAdaptiveDecisionWeights, DEFAULT_DECISION_WEIGHTS } from "./decision-config";
+import { getAdaptiveDecisionWeights, DEFAULT_DECISION_WEIGHTS } from "@/lib/config/decision-config";
 
 describe("decision-config", () => {
   it("returns default weights under normal conditions", () => {

@@ -1,8 +1,8 @@
 /**
- * 前端技术指标阈值配置
+ * 技术指标阈值配置（前后端共用）
  *
- * 把散落在 indicators.ts / risk.ts / Home.tsx / allocation.ts 中的硬编码阈值统一到这里，
- * 便于与后端 technical-config.ts 保持一致。
+ * 把散落在 indicators.ts / risk.ts / Home.tsx / allocation.ts / api/lib/analyzers 中的
+ * 硬编码阈值统一到这里，避免前后端判定阈值不一致。
  * 支持按板块覆盖：银行/消费/科技等不同板块使用不同阈值。
  */
 
