@@ -1,0 +1,16 @@
+import { createRouter, publicQuery } from "./middleware";
+import { ntMonitorRouter } from "./routers/nt-monitor";
+import { predictionRouter } from "./routers/prediction";
+import { autoCalibrateRouter } from "./routers/auto-calibrate";
+import { positionRouter } from "./routers/position";
+
+export const appRouter = createRouter({
+  ping: publicQuery.query(() => ({ ok: true, ts: Date.now() })),
+  
+  nt: ntMonitorRouter,
+  prediction: predictionRouter,
+  calibrate: autoCalibrateRouter,
+  position: positionRouter,
+});
+
+export type AppRouter = typeof appRouter;

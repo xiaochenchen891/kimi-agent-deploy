@@ -1,0 +1,17 @@
+# Environment variables and secrets
+.env
+.env.*
+
+# Manual backup archives
+*.tar.gz
+
+# Generated data files
+*.csv
+
+# Logs
+*.log
+
+# Editor / system files
+.DS_Store
+.vscode/
+.idea/

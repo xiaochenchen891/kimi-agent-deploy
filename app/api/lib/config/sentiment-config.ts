@@ -1,0 +1,171 @@
+/**
+ * 情绪面分析配置
+ *
+ * 把 sentiment.ts 中的硬编码词典、阈值、分数抽取到这里，便于后续：
+ * - 热更新词库/阈值
+ * - A/B 测试不同参数
+ * - 多市场/多语言扩展
+ *
+ * 注意：默认值与改造前硬编码行为保持一致，修改前请补充回归测试。
+ */
+
+export interface SentimentThresholds {
+  /** 新闻情感净得分阈值，绝对值超过此值才判定为利好/利空占优 */
+  newsNetScore: number;
+  /** 新闻条数上限 */
+  newsMaxItems: number;
+  /** 板块/焦点概念涨跌幅阈值（%） */
+  sectorPctChg: number;
+  /** 美股映射涨跌幅阈值（%） */
+  usConceptPctChg: number;
+  /** 涨停家数偏多阈值 */
+  limitUpHot: number;
+  /** 涨停家数偏冷阈值 */
+  limitUpCold: number;
+  /** 高位连板股偏多阈值 */
+  ultraLimitUpHot: number;
+  /** 焦点概念取前 N 条计算平均 */
+  focusSectorTopN: number;
+  /** 美股映射取前 N 条计算平均 */
+  usConceptTopN: number;
+  /** 上涨/下跌家数比偏多阈值 */
+  upDownRatioHot: number;
+  /** 上涨/下跌家数比偏冷阈值 */
+  upDownRatioCold: number;
+  /** 昨日涨停股今日平均收益偏多阈值（%） */
+  yesterdayLimitUpReturnHot: number;
+  /** 昨日涨停股今日平均收益偏冷阈值（%） */
+  yesterdayLimitUpReturnCold: number;
+  /** 昨日涨停股样本最小数量 */
+  yesterdayLimitUpMinCount: number;
+  /** 主线板块平均涨幅偏多阈值（%） */
+  mainlineAvgHot: number;
+  /** 主线板块平均涨幅偏冷阈值（%） */
+  mainlineAvgCold: number;
+  /** 涨幅前 10 中主线板块数量偏多阈值 */
+  mainlineTop10CountHot: number;
+}
+
+export interface SentimentScores {
+  newsBullish: number;
+  newsBearish: number;
+  sectorBullish: number;
+  sectorBearish: number;
+  focusBullish: number;
+  focusBearish: number;
+  limitUpHot: number;
+  limitUpCold: number;
+  ultraLimitUpHot: number;
+  usConceptBullish: number;
+  usConceptBearish: number;
+  upDownRatioBullish: number;
+  upDownRatioBearish: number;
+  yesterdayLimitUpReturnBullish: number;
+  yesterdayLimitUpReturnBearish: number;
+  mainlineStrong: number;
+  mainlineWeak: number;
+}
+
+export interface SentimentConfig {
+  lexicon: {
+    bullish: string[];
+    bearish: string[];
+  };
+  thresholds: SentimentThresholds;
+  scores: SentimentScores;
+}
+
+export const DEFAULT_SENTIMENT_CONFIG: SentimentConfig = {
+  lexicon: {
+    bullish: [
+      "涨",
+      "升",
+      "突破",
+      "利好",
+      "增长",
+      "盈利",
+      "超预期",
+      "回购",
+      "增持",
+      "订单",
+      "获批",
+      "扩张",
+      "创新",
+      "领先",
+      "景气",
+      "复苏",
+      "放量",
+      "涨停",
+      "强势",
+    ],
+    bearish: [
+      "跌",
+      "降",
+      "跌破",
+      "利空",
+      "下滑",
+      "亏损",
+      "不及预期",
+      "减持",
+      "套现",
+      "退市",
+      "监管",
+      "调查",
+      "诉讼",
+      "爆雷",
+      "衰退",
+      "缩量",
+      "跌停",
+      "弱势",
+      "回调",
+    ],
+  },
+  thresholds: {
+    newsNetScore: 2,
+    newsMaxItems: 20,
+    sectorPctChg: 2,
+    usConceptPctChg: 3,
+    limitUpHot: 50,
+    limitUpCold: 20,
+    ultraLimitUpHot: 3,
+    focusSectorTopN: 5,
+    usConceptTopN: 3,
+    upDownRatioHot: 2.5,
+    upDownRatioCold: 0.4,
+    yesterdayLimitUpReturnHot: 3,
+    yesterdayLimitUpReturnCold: -2,
+    yesterdayLimitUpMinCount: 5,
+    mainlineAvgHot: 2,
+    mainlineAvgCold: 0,
+    mainlineTop10CountHot: 4,
+  },
+  scores: {
+    newsBullish: 10,
+    newsBearish: -10,
+    sectorBullish: 8,
+    sectorBearish: -8,
+    focusBullish: 5,
+    focusBearish: -5,
+    limitUpHot: 5,
+    limitUpCold: -5,
+    ultraLimitUpHot: 3,
+    usConceptBullish: 4,
+    usConceptBearish: -4,
+    upDownRatioBullish: 6,
+    upDownRatioBearish: -6,
+    yesterdayLimitUpReturnBullish: 6,
+    yesterdayLimitUpReturnBearish: -6,
+    mainlineStrong: 5,
+    mainlineWeak: -3,
+  },
+};
+
+let configuredSentimentConfig: SentimentConfig = DEFAULT_SENTIMENT_CONFIG;
+
+export function setSentimentConfig(config: SentimentConfig): void {
+  configuredSentimentConfig = config;
+}
+
+export function getSentimentConfig(): SentimentConfig {
+  return configuredSentimentConfig;
+}

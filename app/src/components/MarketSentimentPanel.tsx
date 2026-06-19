@@ -1,0 +1,230 @@
+import { useState } from "react";
+import { ChevronDown, TrendingUp, TrendingDown, Minus, Activity, Building2, Lightbulb } from "lucide-react";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+
+interface RankItem {
+  name: string;
+  count: number;
+}
+
+interface MarketSentimentData {
+  upCount?: number;
+  downCount?: number;
+  limitUpCount?: number;
+  limitDownCount?: number;
+  upDownRatio?: number;
+  limitUpIndustryStats?: RankItem[];
+  limitDownIndustryStats?: RankItem[];
+  limitUpConceptStats?: RankItem[];
+  limitDownConceptStats?: RankItem[];
+  yesterdayLimitUpReturn?: { avgReturn: number; count: number } | null;
+  mainlineSectorStats?: { avgPctChg: number; top10Count: number; consecutiveDays: number } | null;
+}
+
+interface Props {
+  marketSentiment?: MarketSentimentData | null;
+}
+
+function formatRatio(n: number | undefined): string {
+  if (n === undefined || Number.isNaN(n)) return "--";
+  return n.toFixed(2);
+}
+
+function formatPct(n: number | undefined): string {
+  if (n === undefined || Number.isNaN(n)) return "--";
+  return `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
+}
+
+function RankList({ title, icon, items, emptyText, colorClass }: {
+  title: string;
+  icon: React.ReactNode;
+  items?: RankItem[];
+  emptyText: string;
+  colorClass: string;
+}) {
+  return (
+    <div className="space-y-1">
+      <div className={`flex items-center gap-1 text-[11px] font-medium ${colorClass}`}>
+        {icon}
+        {title}
+      </div>
+      {items && items.length > 0 ? (
+        <div className="space-y-0.5">
+          {items.map((item, i) => (
+            <div key={i} className="flex items-center justify-between text-[11px]">
+              <span className="truncate flex-1">{i + 1}. {item.name}</span>
+              <span className="text-muted-foreground ml-1 flex-shrink-0">{item.count}家</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="text-[11px] text-muted-foreground">{emptyText}</div>
+      )}
+    </div>
+  );
+}
+
+export function MarketSentimentPanel({ marketSentiment }: Props) {
+  const [open, setOpen] = useState(false);
+
+  const ratio = marketSentiment?.upDownRatio;
+  const yesterday = marketSentiment?.yesterdayLimitUpReturn;
+  const mainline = marketSentiment?.mainlineSectorStats;
+
+  let ratioLabel = "中性";
+  let ratioColor = "text-gray-500";
+  let ratioIcon = <Minus className="w-4 h-4" />;
+  if (ratio !== undefined) {
+    if (ratio > 2.5) {
+      ratioLabel = "高涨";
+      ratioColor = "text-red-500";
+      ratioIcon = <TrendingUp className="w-4 h-4" />;
+    } else if (ratio < 0.4) {
+      ratioLabel = "低迷";
+      ratioColor = "text-emerald-500";
+      ratioIcon = <TrendingDown className="w-4 h-4" />;
+    }
+  }
+
+  let yesterdayLabel = "样本不足";
+  let yesterdayColor = "text-gray-500";
+  if (yesterday && yesterday.count >= 5) {
+    if (yesterday.avgReturn > 3) {
+      yesterdayLabel = "赚钱效应强";
+      yesterdayColor = "text-red-500";
+    } else if (yesterday.avgReturn < -2) {
+      yesterdayLabel = "亏钱效应";
+      yesterdayColor = "text-emerald-500";
+    } else {
+      yesterdayLabel = "一般";
+      yesterdayColor = "text-gray-500";
+    }
+  }
+
+  let mainlineLabel = "暂无数据";
+  let mainlineColor = "text-gray-500";
+  if (mainline) {
+    if (mainline.avgPctChg > 2 && mainline.top10Count >= 4) {
+      mainlineLabel = "主线强势";
+      mainlineColor = "text-red-500";
+    } else if (mainline.avgPctChg < 0 || mainline.top10Count === 0) {
+      mainlineLabel = "主线弱势";
+      mainlineColor = "text-emerald-500";
+    } else {
+      mainlineLabel = "主线一般";
+      mainlineColor = "text-gray-500";
+    }
+  }
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="w-full">
+      <div className="rounded-xl border bg-card text-card-foreground shadow-sm">
+        <CollapsibleTrigger asChild>
+          <button className="flex w-full items-center justify-between px-4 py-3 text-left hover:bg-muted/50 transition-colors">
+            <div className="flex items-center gap-2 font-semibold text-sm">
+              <Activity className="w-4 h-4 text-blue-500" />
+              市场情绪指标
+            </div>
+            <ChevronDown className={`w-4 h-4 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
+          </button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="overflow-hidden transition-all data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 pt-0">
+            {!marketSentiment && (
+              <div className="col-span-full text-xs text-muted-foreground py-2">
+                市场情绪数据加载中，请确保已添加股票并等待数据返回...
+              </div>
+            )}
+
+            {/* 涨停跌停家数比 + 行业/概念分布 */}
+            <div className="col-span-full rounded-lg border p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="text-xs text-muted-foreground">涨停跌停家数比</div>
+                <div className={`flex items-center gap-1 text-xs font-medium ${ratioColor}`}>
+                  {ratioIcon}
+                  {ratioLabel}
+                </div>
+              </div>
+
+              {/* 核心指标 */}
+              <div className="flex items-center gap-6 text-xs">
+                <div>
+                  <div className="text-2xl font-bold">{formatRatio(ratio)}</div>
+                  <div className="text-[10px] text-muted-foreground">
+                    上涨 {marketSentiment?.upCount ?? "--"} / 下跌 {marketSentiment?.downCount ?? "--"}
+                  </div>
+                </div>
+                <div className="text-center">
+                  <div className="font-bold text-red-500 text-lg">{marketSentiment?.limitUpCount ?? "--"}</div>
+                  <div className="text-[10px] text-muted-foreground">涨停</div>
+                </div>
+                <div className="text-center">
+                  <div className="font-bold text-emerald-500 text-lg">{marketSentiment?.limitDownCount ?? "--"}</div>
+                  <div className="text-[10px] text-muted-foreground">跌停</div>
+                </div>
+              </div>
+
+              {/* 行业 + 概念排名 */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                <RankList
+                  title="涨停行业 TOP5"
+                  icon={<Building2 className="w-3 h-3" />}
+                  items={marketSentiment?.limitUpIndustryStats}
+                  emptyText="暂无数据"
+                  colorClass="text-red-600"
+                />
+                <RankList
+                  title="涨停概念 TOP5"
+                  icon={<Lightbulb className="w-3 h-3" />}
+                  items={marketSentiment?.limitUpConceptStats}
+                  emptyText="暂无数据"
+                  colorClass="text-red-500"
+                />
+                <RankList
+                  title="跌停行业 TOP3"
+                  icon={<Building2 className="w-3 h-3" />}
+                  items={marketSentiment?.limitDownIndustryStats}
+                  emptyText="暂无数据"
+                  colorClass="text-emerald-600"
+                />
+                <RankList
+                  title="跌停概念 TOP3"
+                  icon={<Lightbulb className="w-3 h-3" />}
+                  items={marketSentiment?.limitDownConceptStats}
+                  emptyText="暂无数据"
+                  colorClass="text-emerald-500"
+                />
+              </div>
+            </div>
+
+            {/* 昨日涨停收益 */}
+            <div className="rounded-lg border p-3 space-y-1">
+              <div className="text-xs text-muted-foreground">昨日涨停股今日收益</div>
+              <div className="text-xl font-bold">{yesterday ? formatPct(yesterday.avgReturn) : "--"}</div>
+              <div className={`flex items-center gap-1 text-xs font-medium ${yesterdayColor}`}>
+                {yesterday && yesterday.count >= 5 ? <TrendingUp className="w-4 h-4" /> : <Minus className="w-4 h-4" />}
+                {yesterdayLabel}
+              </div>
+              <div className="text-[10px] text-muted-foreground">
+                样本数 {yesterday?.count ?? "--"}
+              </div>
+            </div>
+
+            {/* 主线板块强度 */}
+            <div className="rounded-lg border p-3 space-y-1">
+              <div className="text-xs text-muted-foreground">主线板块强度</div>
+              <div className="text-xl font-bold">{mainline ? formatPct(mainline.avgPctChg) : "--"}</div>
+              <div className={`flex items-center gap-1 text-xs font-medium ${mainlineColor}`}>
+                {mainline ? <TrendingUp className="w-4 h-4" /> : <Minus className="w-4 h-4" />}
+                {mainlineLabel}
+              </div>
+              <div className="text-[10px] text-muted-foreground">
+                涨幅前 10 占 {mainline?.top10Count ?? "--"} 席
+              </div>
+            </div>
+          </div>
+        </CollapsibleContent>
+      </div>
+    </Collapsible>
+  );
+}

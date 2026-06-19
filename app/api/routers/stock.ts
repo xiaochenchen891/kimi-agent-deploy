@@ -1,0 +1,1354 @@
+import { z } from "zod";
+import iconv from "iconv-lite";
+import { createRouter, publicQuery } from "../middleware";
+import { normalizeTicker } from "../lib/ticker";
+import { detectMarketStress } from "../lib/analyzers/market-stress";
+import { getMarketConfig } from "../lib/config/market-config";
+import { callTushare } from "../lib/tushare";
+
+// ============================================================
+// 类型定义
+// ============================================================
+
+interface FuturesData {
+  date: string;
+  ifLong: number; ifShort: number;
+  icLong: number; icShort: number;
+  imLong: number; imShort: number;
+  ihLong: number; ihShort: number;
+}
+
+interface TushareRealtime {
+  price: number;
+  open: number;
+  high: number;
+  low: number;
+  prevClose: number;
+  change: number;
+  volume: number;
+  source: string;
+}
+
+// ============================================================
+// 工具函数
+// ============================================================
+
+// 简单服务端缓存：按交易日 + ticker 缓存市场情绪，避免同一时间段重复调用 Tushare
+const marketSentimentCache = new Map<string, { data: any; expiresAt: number }>();
+const marketConfig = getMarketConfig();
+const MARKET_SENTIMENT_TTL = marketConfig.marketSentimentTTL;
+
+function getMarketSentimentCacheKey(tradeDate: string, ticker?: string) {
+  return `${tradeDate}:${ticker || ""}`;
+}
+
+function fmtDate(d: Date): string {
+  return d.toISOString().slice(0, 10).replace(/-/g, "");
+}
+
+function getDateRange(daysBack: number): { start: string; end: string } {
+  const end = new Date();
+  const start = new Date(end.getTime() - daysBack * 86400000);
+  return { start: fmtDate(start), end: fmtDate(end) };
+}
+
+// 🆕 获取最近一个交易日（跳过周末）
+function getLastTradeDate(): string {
+  const d = new Date();
+  for (let i = 0; i < 10; i++) {
+    const dw = d.getDay();
+    if (dw >= 1 && dw <= 5) return fmtDate(d);
+    d.setDate(d.getDate() - 1);
+  }
+  return fmtDate(d);
+}
+
+// 🆕 获取最近 N 个交易日（优先使用 Tushare 交易日历，失败则回退到跳过周末）
+async function getRecentTradeDates(count: number): Promise<string[]> {
+  const { start, end } = getDateRange(45);
+  try {
+    const res = await callTushare(
+      "trade_cal",
+      { exchange: "SSE", start_date: start, end_date: end, is_open: "1" },
+      "cal_date,is_open"
+    );
+    const dates = (res.data?.items || [])
+      .map((item: any[]) => String(item[0]))
+      .sort((a: string, b: string) => b.localeCompare(a));
+    return dates.slice(0, count);
+  } catch (e: any) {
+    console.warn("[trade_cal] 失败，回退到工作日推算:", e.message);
+    const dates: string[] = [];
+    const d = new Date();
+    while (dates.length < count && d.getTime() > Date.now() - 45 * 86400000) {
+      const dw = d.getDay();
+      if (dw >= 1 && dw <= 5) dates.push(fmtDate(d));
+      d.setDate(d.getDate() - 1);
+    }
+    return dates;
+  }
+}
+
+// 从最近交易日中，找到已经有 Tushare 数据（limit_list_d / ths_daily 非空）的最新日期
+async function getLatestTradeDateWithData(): Promise<string> {
+  const dates = await getRecentTradeDates(10);
+  for (const date of dates) {
+    try {
+      const limitRes = await callTushare("limit_list_d", { trade_date: date, limit_type: "U" }, "ts_code");
+      if ((limitRes.data?.items || []).length > 0) return date;
+      const thsRes = await callTushare("ths_daily", { trade_date: date }, "ts_code");
+      if ((thsRes.data?.items || []).length > 0) return date;
+    } catch (e: any) {
+      console.warn(`[latestDate] ${date} 检查失败:`, e.message);
+    }
+  }
+  // 兜底：返回最近一个工作日
+  return getLastTradeDate();
+}
+
+interface SectorInfo {
+  code: string;
+  name: string;
+  pctChg: number;
+  rank: number;
+  upNums: number;
+}
+
+interface SectorRankingResult {
+  sectors: SectorInfo[];
+  topGainers: SectorInfo[];
+  topLosers: SectorInfo[];
+  stockIndustry?: string;
+  stockSectorContext?: { name: string; pctChg: number; rankByPct: number; position: string };
+}
+
+interface LimitUpStats {
+  total: number;
+  first: number;
+  second: number;
+  third: number;
+  fourth: number;
+  fifth: number;
+  ultra: number;
+}
+
+// 服务端内部缓存：按交易日避免重复调用
+const sectorRankingCache = new Map<string, Promise<SectorRankingResult>>();
+const limitUpStatsCache = new Map<string, Promise<LimitUpStats>>();
+
+let thsSectorNamesCache: Map<string, string> | null = null;
+let stockBasicMapCache: Map<string, { name: string; industry: string }> | null = null;
+const thsMemberCache = new Map<string, Promise<string[]>>();
+
+// 🆕 获取全部同花顺概念板块名称（长期缓存）
+export async function getThsSectorNames(): Promise<Map<string, string>> {
+  if (thsSectorNamesCache) return thsSectorNamesCache;
+  const map = new Map<string, string>();
+  try {
+    const res = await callTushare("ths_index", {}, "ts_code,name");
+    for (const item of res.data?.items || []) {
+      map.set(String(item[0]), String(item[1] || ""));
+    }
+  } catch (e: any) {
+    console.warn("[ths_index] 失败:", e.message);
+  }
+  thsSectorNamesCache = map;
+  return map;
+}
+
+// 兜底行业映射：当 Tushare stock_basic 不可用或返回行业为空时使用，
+// 避免所有股票都变成“自定义”，让板块阈值/情绪分析正常生效。
+const SECTOR_FALLBACK: Record<string, { name: string; industry: string }> = {
+  "600519.SH": { name: "贵州茅台", industry: "食品饮料" },
+  "000858.SZ": { name: "五粮液", industry: "食品饮料" },
+  "002594.SZ": { name: "比亚迪", industry: "汽车" },
+  "300750.SZ": { name: "宁德时代", industry: "电气设备" },
+  "600036.SH": { name: "招商银行", industry: "银行" },
+  "000001.SZ": { name: "平安银行", industry: "银行" },
+  "600276.SH": { name: "恒瑞医药", industry: "医药" },
+  "000333.SZ": { name: "美的集团", industry: "家用电器" },
+  "600900.SH": { name: "长江电力", industry: "电力" },
+  "688981.SH": { name: "中芯国际", industry: "半导体" },
+  "603501.SH": { name: "韦尔股份", industry: "半导体" },
+  "000063.SZ": { name: "中兴通讯", industry: "通信" },
+  "600570.SH": { name: "恒生电子", industry: "计算机" },
+  "300059.SZ": { name: "东方财富", industry: "证券" },
+  "601318.SH": { name: "中国平安", industry: "保险" },
+};
+
+// 🆕 获取全部股票基础信息（长期缓存）
+async function getStockBasicMap(): Promise<Map<string, { name: string; industry: string }>> {
+  if (stockBasicMapCache) return stockBasicMapCache;
+  const map = new Map<string, { name: string; industry: string }>();
+  try {
+    const res = await callTushare("stock_basic", { list_status: "L" }, "ts_code,name,industry");
+    for (const item of res.data?.items || []) {
+      map.set(String(item[0]), { name: String(item[1] || ""), industry: String(item[2] || "") });
+    }
+  } catch (e: any) {
+    console.warn("[stock_basic] 全量失败:", e.message);
+  }
+  // 兜底：补充常见股票的行业，避免行业数组为空
+  for (const [tsCode, info] of Object.entries(SECTOR_FALLBACK)) {
+    if (!map.has(tsCode) || !map.get(tsCode)?.industry) {
+      map.set(tsCode, info);
+    }
+  }
+  stockBasicMapCache = map;
+  return map;
+}
+
+// 🆕 获取某只股票所属的同花顺概念板块代码
+async function getThsSectorsForStock(tsCode: string): Promise<string[]> {
+  if (!thsMemberCache.has(tsCode)) {
+    thsMemberCache.set(tsCode, getThsSectorsForStockImpl(tsCode));
+  }
+  return thsMemberCache.get(tsCode)!;
+}
+
+async function getThsSectorsForStockImpl(tsCode: string): Promise<string[]> {
+  try {
+    const res = await callTushare("ths_member", { con_code: tsCode }, "ts_code,con_code");
+    return (res.data?.items || []).map((item: any[]) => String(item[0]));
+  } catch (e: any) {
+    console.warn(`[ths_member] ${tsCode} 失败:`, e.message);
+    return [];
+  }
+}
+
+// 🆕 获取股票所属行业
+async function getStockIndustry(tsCode: string): Promise<string | undefined> {
+  const map = await getStockBasicMap();
+  return map.get(tsCode)?.industry;
+}
+
+// 焦点概念关键词：支持通过环境变量 FOCUS_SECTOR_KEYWORDS 配置，逗号分隔，默认覆盖 AI / CPO / 光模块 / 算力等
+function getFocusSectorKeywords(override?: string[]): RegExp {
+  const raw = override?.length
+    ? override.join(",")
+    : (process.env.FOCUS_SECTOR_KEYWORDS || marketConfig.defaultFocusSectorKeywords);
+  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 0) return /$^/;
+  return new RegExp(parts.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "i");
+}
+
+// 🆕 A 股焦点概念排名（AI / CPO / 光模块 等）
+export async function getFocusSectors(tradeDate: string, keywords?: string[]): Promise<SectorInfo[]> {
+  const sectorNames = await getThsSectorNames();
+  let dailyItems: any[][] = [];
+  try {
+    const res = await callTushare("ths_daily", { trade_date: tradeDate }, "ts_code,pct_change");
+    dailyItems = res.data?.items || [];
+  } catch (e: any) {
+    console.warn(`[focus sectors] ths_daily ${tradeDate} 失败:`, e.message);
+    return [];
+  }
+
+  const sectors: SectorInfo[] = dailyItems
+    .map((item: any[]) => {
+      const code = String(item[0]);
+      return {
+        code,
+        name: sectorNames.get(code) || code,
+        pctChg: Number(item[1]) || 0,
+        rank: 0,
+        upNums: 0,
+      };
+    })
+    .filter((s) => getFocusSectorKeywords(keywords).test(s.name));
+
+  sectors.sort((a, b) => b.pctChg - a.pctChg);
+  sectors.forEach((s, i) => (s.rank = i + 1));
+  return sectors.slice(0, 10);
+}
+
+// 🆕 概念板块排名（按涨幅排序）—— 改用同花顺概念指数，无需 limit_cpt_list 高权限
+export async function getSectorRanking(tradeDate: string, ticker?: string): Promise<SectorRankingResult> {
+  const cacheKey = `${tradeDate}:${ticker || ""}`;
+  if (!sectorRankingCache.has(cacheKey)) {
+    sectorRankingCache.set(cacheKey, getSectorRankingImpl(tradeDate, ticker));
+  }
+  return sectorRankingCache.get(cacheKey)!;
+}
+
+async function getSectorRankingImpl(tradeDate: string, ticker?: string): Promise<SectorRankingResult> {
+  const sectorNames = await getThsSectorNames();
+
+  // 1. 获取同花顺概念板块当日涨幅
+  let dailyItems: any[][] = [];
+  try {
+    const res = await callTushare("ths_daily", { trade_date: tradeDate }, "ts_code,pct_change");
+    dailyItems = res.data?.items || [];
+  } catch (e: any) {
+    console.warn(`[ths_daily] ${tradeDate} 失败:`, e.message);
+  }
+
+  const sectors: SectorInfo[] = dailyItems.map((item: any[]) => {
+    const code = String(item[0]);
+    return {
+      code,
+      name: sectorNames.get(code) || code,
+      pctChg: Number(item[1]) || 0,
+      rank: 0,
+      upNums: 0,
+    };
+  });
+
+  const byPct = [...sectors].sort((a, b) => b.pctChg - a.pctChg);
+  byPct.forEach((s, i) => (s.rank = i + 1));
+
+  const result: SectorRankingResult = {
+    sectors,
+    topGainers: byPct.slice(0, 5),
+    topLosers: byPct.slice(-3).reverse(),
+  };
+
+  // 2. 个股板块位置
+  if (ticker) {
+    const tsCode = normalizeTicker(ticker);
+    result.stockIndustry = await getStockIndustry(tsCode);
+
+    const stockSectorCodes = new Set(await getThsSectorsForStock(tsCode));
+    const matched = byPct.filter((s) => stockSectorCodes.has(s.code));
+    if (matched.length > 0) {
+      const best = matched.sort((a, b) => a.rank - b.rank)[0];
+      const total = byPct.length || 1;
+      const position = best.rank <= Math.ceil(total * 0.2) ? "靠前" : best.rank >= Math.ceil(total * 0.8) ? "靠后" : "中游";
+      result.stockSectorContext = { name: best.name, pctChg: best.pctChg, rankByPct: best.rank, position };
+    }
+  }
+
+  return result;
+}
+
+// 🆕 计算连板统计（基于最近 10 日 limit_list_d）
+async function getLimitUpStats(tradeDate: string): Promise<LimitUpStats> {
+  if (!limitUpStatsCache.has(tradeDate)) {
+    limitUpStatsCache.set(tradeDate, getLimitUpStatsImpl(tradeDate));
+  }
+  return limitUpStatsCache.get(tradeDate)!;
+}
+
+async function getLimitUpStatsImpl(tradeDate: string): Promise<LimitUpStats> {
+  const dates = await getRecentTradeDates(10);
+  if (dates.length === 0) dates.push(tradeDate);
+  const empty = { total: 0, first: 0, second: 0, third: 0, fourth: 0, fifth: 0, ultra: 0 };
+
+  // 找到最近一个有 limit_list_d 数据的交易日
+  let latestIndex = -1;
+  let latestCodes: string[] = [];
+  for (const [idx, date] of dates.entries()) {
+    try {
+      const res = await callTushare("limit_list_d", { trade_date: date, limit_type: "U" }, "ts_code,pct_chg");
+      const codes = (res.data?.items || [])
+        .filter((item: any[]) => (Number(item[1]) || 0) > 0)
+        .map((item: any[]) => String(item[0]));
+      if (codes.length > 0) {
+        latestIndex = idx;
+        latestCodes = codes;
+        break;
+      }
+    } catch (e: any) {
+      console.warn(`[limit_list_d] ${date} 失败:`, e.message);
+    }
+  }
+
+  if (latestCodes.length === 0) return empty;
+
+  const counts = new Map<string, number>();
+  for (const code of latestCodes) counts.set(code, 1);
+
+  let prevCodes = new Set(latestCodes);
+  for (const date of dates.slice(latestIndex + 1)) {
+    if (prevCodes.size === 0) break;
+    try {
+      const res = await callTushare("limit_list_d", { trade_date: date, limit_type: "U" }, "ts_code,pct_chg");
+      const dayCodes = new Set(
+        (res.data?.items || [])
+          .filter((item: any[]) => (Number(item[1]) || 0) > 0)
+          .map((item: any[]) => String(item[0]))
+      );
+      const nextCodes = new Set<string>();
+      for (const code of prevCodes) {
+        if (dayCodes.has(code)) {
+          counts.set(code, (counts.get(code) || 1) + 1);
+          nextCodes.add(code);
+        }
+      }
+      prevCodes = nextCodes;
+    } catch (e: any) {
+      console.warn(`[limit_list_d] ${date} 失败:`, e.message);
+      break;
+    }
+  }
+
+  const stats = { ...empty };
+  for (const count of counts.values()) {
+    stats.total++;
+    if (count === 1) stats.first++;
+    else if (count === 2) stats.second++;
+    else if (count === 3) stats.third++;
+    else if (count === 4) stats.fourth++;
+    else if (count === 5) stats.fifth++;
+    else stats.ultra++;
+  }
+  return stats;
+}
+
+// 🆕 3 板及以上涨停股名单（含名称、连板数、所属概念）
+async function getUltraLimitUpList(tradeDate: string): Promise<Array<{ code: string; name: string; boards: number; concepts: string[] }>> {
+  const dates = await getRecentTradeDates(10);
+  if (dates.length === 0) dates.push(tradeDate);
+  const basicMap = await getStockBasicMap();
+  const sectorNames = await getThsSectorNames();
+
+  // 找到最近一个有 limit_list_d 数据的交易日
+  let latestIndex = -1;
+  let latestCodes: string[] = [];
+  for (const [idx, date] of dates.entries()) {
+    try {
+      const res = await callTushare("limit_list_d", { trade_date: date, limit_type: "U" }, "ts_code,pct_chg");
+      const codes = (res.data?.items || [])
+        .filter((item: any[]) => (Number(item[1]) || 0) > 0)
+        .map((item: any[]) => String(item[0]));
+      if (codes.length > 0) {
+        latestIndex = idx;
+        latestCodes = codes;
+        break;
+      }
+    } catch (e: any) {
+      console.warn(`[ultra limit-up] ${date} 失败:`, e.message);
+    }
+  }
+  if (latestCodes.length === 0) return [];
+
+  const counts = new Map<string, number>();
+  for (const code of latestCodes) counts.set(code, 1);
+
+  let prevCodes = new Set(latestCodes);
+  for (const date of dates.slice(latestIndex + 1)) {
+    if (prevCodes.size === 0) break;
+    try {
+      const res = await callTushare("limit_list_d", { trade_date: date, limit_type: "U" }, "ts_code,pct_chg");
+      const dayCodes = new Set(
+        (res.data?.items || [])
+          .filter((item: any[]) => (Number(item[1]) || 0) > 0)
+          .map((item: any[]) => String(item[0]))
+      );
+      const nextCodes = new Set<string>();
+      for (const code of prevCodes) {
+        if (dayCodes.has(code)) {
+          counts.set(code, (counts.get(code) || 1) + 1);
+          nextCodes.add(code);
+        }
+      }
+      prevCodes = nextCodes;
+    } catch (e: any) {
+      console.warn(`[ultra limit-up] ${date} 失败:`, e.message);
+      break;
+    }
+  }
+
+  const ultraCodes = [...counts.entries()]
+    .filter(([_, count]) => count >= 3)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 20)
+    .map(([code]) => code);
+
+  // 过滤同花顺风格/宽基分类，只保留行业/主题概念
+  const STYLE_RE = /^同花顺/;
+  const result: Array<{ code: string; name: string; boards: number; concepts: string[] }> = [];
+  for (const code of ultraCodes) {
+    const name = basicMap.get(code)?.name || "";
+    const boards = counts.get(code) || 1;
+    try {
+      const sectors = await getThsSectorsForStock(code);
+      const concepts = sectors
+        .map((c) => sectorNames.get(c) || c)
+        .filter((n) => !STYLE_RE.test(n))
+        .slice(0, 5);
+      result.push({ code, name, boards, concepts });
+    } catch (e: any) {
+      result.push({ code, name, boards, concepts: [] });
+    }
+  }
+  return result;
+}
+
+// 主线板块关键词（AI 硬件 / 算力 / 半导体 / 通信等）
+const MAINLINE_SECTOR_RE = /CPO|光模块|光通信|芯片|半导体|存储|封测|PCB|算力|服务器|AI|液冷|铜缆/i;
+
+// 🆕 统计涨停/跌停个股所属概念的频次排名
+async function getLimitConceptStats(
+  tradeDate: string,
+  limitType: "U" | "D",
+  topN: number,
+): Promise<Array<{ name: string; count: number }>> {
+  try {
+    const res = await callTushare("limit_list_d", { trade_date: tradeDate, limit_type: limitType }, "ts_code,pct_chg");
+    const items = res.data?.items || [];
+    if (items.length === 0) return [];
+
+    const sectorNames = await getThsSectorNames();
+    // 过滤无引导性的概念：同花顺风格/宽基、融资融券、昨日类指标、A股宽基行业分类、
+    // 指数/市场分层/交易通道/机构重仓/技术指标/政策规则/企业属性等
+    const EXCLUDE_CONCEPT_RE = /^(同花顺|融资融券)|昨日|\(A股\)$|指数|主板|股通|QFII|重仓|贝塔值|减持新规|新高|强势|近期|百日|专精特新|国企改革/;
+    const conceptCount = new Map<string, number>();
+
+    for (const item of items) {
+      const code = String(item[0]);
+      try {
+        const sectors = await getThsSectorsForStock(code);
+        for (const sectorCode of sectors) {
+          const name = sectorNames.get(sectorCode);
+          if (!name || EXCLUDE_CONCEPT_RE.test(name)) continue;
+          conceptCount.set(name, (conceptCount.get(name) || 0) + 1);
+        }
+      } catch (e: any) {
+        console.warn(`[limitConceptStats] ${code} 概念获取失败:`, e.message);
+      }
+    }
+
+    return [...conceptCount.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, topN)
+      .map(([name, count]) => ({ name, count }));
+  } catch (e: any) {
+    console.warn(`[limitConceptStats] ${limitType} 失败:`, e.message);
+    return [];
+  }
+}
+
+// 🆕 统计涨停/跌停个股所属行业（基于 stock_basic）的频次排名
+async function getLimitIndustryStats(
+  tradeDate: string,
+  limitType: "U" | "D",
+  topN: number,
+): Promise<Array<{ name: string; count: number }>> {
+  try {
+    const res = await callTushare("limit_list_d", { trade_date: tradeDate, limit_type: limitType }, "ts_code,pct_chg");
+    const items = res.data?.items || [];
+    if (items.length === 0) return [];
+
+    const basicMap = await getStockBasicMap();
+    const industryCount = new Map<string, number>();
+
+    for (const item of items) {
+      const code = String(item[0]);
+      const industry = basicMap.get(code)?.industry;
+      if (!industry) continue;
+      industryCount.set(industry, (industryCount.get(industry) || 0) + 1);
+    }
+
+    return [...industryCount.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, topN)
+      .map(([name, count]) => ({ name, count }));
+  } catch (e: any) {
+    console.warn(`[limitIndustryStats] ${limitType} 失败:`, e.message);
+    return [];
+  }
+}
+
+// 🆕 获取昨日涨停股今日收益率（赚钱效应）
+async function getYesterdayLimitUpReturn(tradeDate: string): Promise<{ avgReturn: number; count: number } | null> {
+  try {
+    const dates = await getRecentTradeDates(5);
+    if (dates.length < 2) return null;
+    const yesterday = dates[1]; // dates 按降序排列，第 1 个是昨日
+
+    // 1. 取昨日涨停股
+    const upRes = await callTushare("limit_list_d", { trade_date: yesterday, limit_type: "U" }, "ts_code,pct_chg");
+    const upItems = upRes.data?.items || [];
+    const codes = upItems
+      .filter((item: any[]) => (Number(item[1]) || 0) > 0)
+      .map((item: any[]) => String(item[0]));
+    if (codes.length === 0) return { avgReturn: 0, count: 0 };
+
+    // 2. 取今日涨跌幅
+    const dailyRes = await callTushare("daily", { trade_date: tradeDate, ts_code: codes.join(",") }, "ts_code,pct_chg");
+    const dailyItems = dailyRes.data?.items || [];
+    const returns = dailyItems.map((item: any[]) => Number(item[1]) || 0);
+    if (returns.length === 0) return { avgReturn: 0, count: codes.length };
+
+    const avgReturn = returns.reduce((a, b) => a + b, 0) / returns.length;
+    return { avgReturn, count: codes.length };
+  } catch (e: any) {
+    console.warn("[yesterdayLimitUpReturn] 失败:", e.message);
+    return null;
+  }
+}
+
+// 🆕 获取主线板块强度统计
+async function getMainlineSectorStats(tradeDate: string): Promise<{ avgPctChg: number; top10Count: number; consecutiveDays: number } | null> {
+  try {
+    const ranking = await getSectorRanking(tradeDate);
+    const byPct = ranking.sectors.sort((a, b) => b.pctChg - a.pctChg);
+    const mainlineSectors = byPct.filter((s) => MAINLINE_SECTOR_RE.test(s.name));
+    if (mainlineSectors.length === 0) {
+      return { avgPctChg: 0, top10Count: 0, consecutiveDays: 0 };
+    }
+    const avgPctChg = mainlineSectors.reduce((s, x) => s + x.pctChg, 0) / mainlineSectors.length;
+    const top10 = byPct.slice(0, 10);
+    const top10Count = top10.filter((s) => MAINLINE_SECTOR_RE.test(s.name)).length;
+    return { avgPctChg, top10Count, consecutiveDays: avgPctChg > 0 ? 1 : 0 };
+  } catch (e: any) {
+    console.warn("[mainlineSectorStats] 失败:", e.message);
+    return null;
+  }
+}
+
+// 解析 JSONP 或纯 JSON（兼容新浪 `try{callback(...)}catch(e){};` 包裹）
+function parseJsonp(text: string): any {
+  text = text.trim();
+  // 新浪 7x24: try{liveCallback({...})}catch(e){};
+  if (text.startsWith("try{")) {
+    text = text.replace(/^try\{[^(]+\(/, "").replace(/\);?\}\s*catch\(e\)\{[^}]*\};?\s*$/, "");
+    return JSON.parse(text);
+  }
+  const m = text.match(/^[^({]+\((.*)\);?$/s);
+  if (m) text = m[1];
+  return JSON.parse(text);
+}
+
+// 🆕 新浪财经 7x24 实时快讯（市场热讯）
+async function fetchSinaHotNews(): Promise<Array<{ time: string; title: string; url: string; src: string }>> {
+  const url = `https://zhibo.sina.com.cn/api/zhibo/feed?callback=liveCallback&page=1&page_size=20&zhibo_id=152&tag_id=0&dire=2&dpc=1&_=${Date.now()}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  const res = await fetch(url, {
+    headers: { Referer: "https://finance.sina.com.cn/" },
+    signal: ctrl.signal,
+  });
+  clearTimeout(timer);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const text = await res.text();
+  const json = parseJsonp(text);
+  const list = json?.result?.data?.feed?.list || [];
+  return list.slice(0, 15).map((item: any) => ({
+    time: String(item.create_time || ""),
+    title: String(item.rich_text || "").replace(/<[^>]+>/g, ""),
+    url: String(item.docurl || ""),
+    src: "新浪 7x24",
+  }));
+}
+
+// 🆕 新浪财经个股公告页（GB2312 HTML）
+async function fetchSinaAnnouncements(code: string): Promise<Array<{ date: string; title: string; url: string }>> {
+  const shortCode = code.split(".")[0];
+  const url = `https://vip.stock.finance.sina.com.cn/corp/view/vCB_AllBulletin.php?stockid=${shortCode}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      Accept: "text/html,application/xhtml+xml",
+      Referer: "https://finance.sina.com.cn/",
+    },
+    signal: ctrl.signal,
+  });
+  clearTimeout(timer);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+  const buf = Buffer.from(await res.arrayBuffer());
+  const text = iconv.decode(buf, "gb2312");
+
+  const startIdx = text.indexOf('class="datelist"');
+  const endIdx = text.indexOf("</ul>", startIdx);
+  if (startIdx === -1 || endIdx === -1) return [];
+
+  const html = text.slice(startIdx, endIdx);
+  const items = html.split("<br>").map((s) => s.trim()).filter(Boolean);
+
+  return items.slice(0, 10).map((item) => {
+    const dateMatch = item.match(/(\d{4}-\d{2}-\d{2})&nbsp;/);
+    const linkMatch = item.match(/href=['"]([^'"]+)['"]>([^<]+)<\/a>/);
+    return {
+      date: dateMatch?.[1] || "",
+      title: linkMatch?.[2]?.trim() || "",
+      url: linkMatch?.[1] ? (linkMatch[1].startsWith("http") ? linkMatch[1] : `https://vip.stock.finance.sina.com.cn${linkMatch[1]}`) : "",
+    };
+  }).filter((x) => x.title);
+}
+
+// 🆕 隔夜美股概念龙头（新浪港股/美股行情）
+// 字段顺序参考 hq.sinajs.cn：name, price, changePct, time, change, open, high, low, ...
+const US_CONCEPT_LEADERS = marketConfig.usConceptLeaders;
+
+async function getUsStockConcepts(): Promise<Array<{ symbol: string; label: string; name: string; price: number; change: number; changePct: number; time: string }>> {
+  const symbols = US_CONCEPT_LEADERS.map((s) => `gb_${s.symbol}`).join(",");
+  const url = `https://hq.sinajs.cn/list=${symbols}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), marketConfig.sinaTimeoutMs);
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      Referer: "https://finance.sina.com.cn/",
+    },
+    signal: ctrl.signal,
+  });
+  clearTimeout(timer);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const text = iconv.decode(buf, "gbk");
+
+  const result: Array<{ symbol: string; label: string; name: string; price: number; change: number; changePct: number; time: string }> = [];
+  for (const leader of US_CONCEPT_LEADERS) {
+    const match = text.match(new RegExp(`var hq_str_gb_${leader.symbol}="([^"]+)"`));
+    if (!match) continue;
+    const parts = match[1].split(",");
+    result.push({
+      symbol: leader.symbol.toUpperCase(),
+      label: leader.label,
+      name: parts[0] || leader.name,
+      price: Number(parts[1]) || 0,
+      changePct: Number(parts[2]) || 0,
+      time: parts[3] || "",
+      change: Number(parts[4]) || 0,
+    });
+  }
+  return result;
+}
+
+// 从 ts_code 提取纯数字代码（如 002594.SZ -> 002594）
+function extractStockCode(tsCode: string): string {
+  return tsCode.split(".")[0] || "";
+}
+
+// 🆕 东方财富个股高讨论度内容（财经新闻 + 投资者问董秘 + 股吧热帖）
+async function fetchEastmoneyTopicNews(name: string, tsCode?: string): Promise<Array<{ rank: number; title: string; hot: string; url: string }>> {
+  const results: Array<{ rank: number; title: string; hot: string; url: string }> = [];
+
+  // 1. 股吧热帖（按阅读 + 评论排序）
+  const stockCode = tsCode ? extractStockCode(tsCode) : "";
+  if (stockCode) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      const res = await fetch(`https://guba.eastmoney.com/list,${stockCode}.html`, {
+        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", Referer: "https://guba.eastmoney.com/" },
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const text = await res.text();
+        const m = text.match(/var article_list=({.*?});/s);
+        if (m) {
+          const json = JSON.parse(m[1]);
+          const posts = (json.re || []).map((p: any) => ({
+            title: String(p.post_title || ""),
+            author: String(p.user_nickname || ""),
+            time: String(p.post_publish_time || ""),
+            clicks: Number(p.post_click_count) || 0,
+            comments: Number(p.post_comment_count) || 0,
+            id: String(p.post_id || ""),
+            barCode: String(p.stockbar_code || ""),
+          }));
+          posts.sort((a: any, b: any) => b.clicks + b.comments * 10 - (a.clicks + a.comments * 10));
+          for (let i = 0; i < Math.min(posts.length, 5); i++) {
+            const p = posts[i];
+            results.push({
+              rank: i + 1,
+              title: `【股吧】${p.title.slice(0, 60)}`,
+              hot: `${p.author || "股友"} · 阅${p.clicks} 评${p.comments}`,
+              url: p.id && p.barCode ? `https://guba.eastmoney.com/news,${p.id},${p.barCode}.html` : "",
+            });
+          }
+        }
+      }
+    } catch (e: any) {
+      console.warn(`[eastmoney guba] ${stockCode} 失败:`, e.message);
+    }
+  }
+
+  // 2. 财经新闻
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const url = `https://searchapi.eastmoney.com/api/suggest/get?input=${encodeURIComponent(name)}&type=20&count=5`;
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", Referer: "https://www.eastmoney.com/" },
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = (await res.json()) as any;
+    const articles = json?.CMSArticle?.Data || [];
+    for (let i = 0; i < articles.length; i++) {
+      const item = articles[i];
+      const code = String(item.code || "");
+      results.push({
+        rank: results.length + 1,
+        title: String(item.title || "").replace(/<[^>]+>/g, ""),
+        hot: String(item.mediaName || "东方财富"),
+        url: code ? `https://finance.eastmoney.com/a/${code}.html` : "",
+      });
+    }
+  } catch (e: any) {
+    console.warn(`[eastmoney news] ${name} 失败:`, e.message);
+  }
+
+  // 3. 投资者问董秘
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const wdUrl = `https://searchapi.eastmoney.com/api/suggest/get?input=${encodeURIComponent(name)}&type=11&count=3`;
+    const wdRes = await fetch(wdUrl, {
+      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", Referer: "https://www.eastmoney.com/" },
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    if (wdRes.ok) {
+      const wdJson = (await wdRes.json()) as any;
+      const qas = wdJson?.WenDongMi?.Data || [];
+      for (let i = 0; i < qas.length; i++) {
+        const item = qas[i];
+        const id = String(item.id || "");
+        results.push({
+          rank: results.length + 1,
+          title: `【问董秘】${String(item.title || "").replace(/<[^>]+>/g, "").slice(0, 60)}`,
+          hot: String(item.securityShortName || "投资者互动"),
+          url: id ? `https://guba.eastmoney.com/news/${id}.html` : "",
+        });
+      }
+    }
+  } catch (e: any) {
+    console.warn(`[eastmoney wendongmi] ${name} 失败:`, e.message);
+  }
+
+  return results.slice(0, 10);
+}
+
+// 🆕 个股消息面（公告 + 市场热讯 + 个股相关新闻 + 东财高讨论度）
+async function fetchNewsForStock(tsCode: string, name: string) {
+  const announcements: Array<{ date: string; title: string; url: string }> = [];
+  try {
+    announcements.push(...(await fetchSinaAnnouncements(tsCode)));
+  } catch (e: any) {
+    console.warn(`[sina announcements] ${tsCode} 失败:`, e.message);
+  }
+
+  // 市场快讯（新浪 7x24 财经）
+  let marketNews: Array<{ time: string; title: string; src: string }> = [];
+  try {
+    marketNews = await fetchSinaHotNews();
+  } catch (e: any) {
+    console.warn("[sina 7x24] 失败:", e.message);
+  }
+
+  const majorNews = marketNews.map((n) => ({ time: n.time, title: n.title, src: n.src }));
+
+  // 个股相关：优先从快讯里按标题匹配股票名称；若无匹配则退回全部市场快讯
+  let hotNews = marketNews
+    .filter((n) => name && n.title.includes(name))
+    .map((n) => ({ time: n.time, title: n.title, channels: n.src }));
+  if (hotNews.length === 0) {
+    hotNews = marketNews.map((n) => ({ time: n.time, title: n.title, channels: n.src }));
+  }
+
+  // 东方财富高讨论度内容（股吧热帖 + 财经新闻 + 问董秘）
+  const topicNews: Array<{ rank: number; title: string; hot: string; url: string }> = [];
+  if (name) {
+    try {
+      topicNews.push(...(await fetchEastmoneyTopicNews(name, tsCode)));
+    } catch (e: any) {
+      console.warn(`[eastmoney topic] ${name} 失败:`, e.message);
+    }
+  }
+
+  return {
+    ticker: tsCode,
+    name,
+    announcements: announcements.slice(0, 10),
+    majorNews: majorNews.slice(0, 10),
+    hotNews: hotNews.slice(0, 10),
+    topicNews: topicNews.slice(0, 10),
+  };
+}
+
+// ============================================================
+// Tushare 实时行情
+// ============================================================
+
+async function fetchTushareRealtime(tsCode: string): Promise<TushareRealtime | null> {
+  const today = fmtDate(new Date());
+  try {
+    const j = await callTushare("quotation", { ts_code: tsCode },
+      "ts_code,trade_date,open,high,low,close,vol,amount,pre_close,change,pct_chg");
+    if (j.data!.items[0]) {
+      const [_, __, open, high, low, close, vol, ___, preClose, ____, pctChg] = j.data!.items[0];
+      const price = Number(close);
+      if (price > 0) return { price, open: Number(open), high: Number(high), low: Number(low),
+        prevClose: Number(preClose), change: Number(Number(pctChg).toFixed(2)),
+        volume: Number(vol), source: "tushare" };
+    }
+  } catch { /* quotation 不可用 */ }
+  try {
+    const j = await callTushare("daily", { ts_code: tsCode, start_date: today, end_date: today },
+      "trade_date,open,high,low,close,vol,amount,pre_close,change,pct_chg");
+    if (j.data!.items[0]) {
+      const [_, open, high, low, close, vol, __, preClose, ___, pctChg] = j.data!.items[0];
+      const price = Number(close);
+      if (price > 0) return { price, open: Number(open), high: Number(high), low: Number(low),
+        prevClose: Number(preClose), change: Number(Number(pctChg).toFixed(2)),
+        volume: Number(vol), source: "tushare" };
+    }
+  } catch { /* daily 也不可用 */ }
+  return null;
+}
+
+// ============================================================
+// 中信期货股指期货持仓数据
+// ============================================================
+
+async function fetchEastmoneyFutureMainContracts(): Promise<Record<string, string>> {
+  const url = "https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_FUTU_POSITIONCODE&columns=TRADE_MARKET_CODE,TRADE_CODE,TRADE_TYPE,SECURITY_CODE,IS_MAINCODE&pageNumber=1&pageSize=500&sortColumns=IS_MAINCODE,SECURITY_CODE&sortTypes=1,-1&source=WEB&client=WEB";
+  const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0", Referer: "https://data.eastmoney.com/" } });
+  const json = (await res.json()) as any;
+  const map: Record<string, string> = {};
+  if (json?.result?.data) {
+    for (const item of json.result.data) {
+      const code = String(item.TRADE_CODE || "").toUpperCase();
+      if (["IF", "IC", "IM", "IH"].includes(code) && String(item.IS_MAINCODE) === "1") {
+        map[code] = String(item.SECURITY_CODE);
+      }
+    }
+  } else if (json?.data) {
+    for (const item of json.data) {
+      const code = String(item.TRADE_CODE || "").toUpperCase();
+      if (["IF", "IC", "IM", "IH"].includes(code) && String(item.IS_MAINCODE) === "1") {
+        map[code] = String(item.SECURITY_CODE);
+      }
+    }
+  }
+  return map;
+}
+
+async function fetchEastmoneyCITICHoldings(tradeDate: string): Promise<FuturesData | null> {
+  const contracts = await fetchEastmoneyFutureMainContracts();
+  const needed = ["IF", "IC", "IM", "IH"];
+  const holdings: Record<string, { long: number; short: number }> = {};
+  for (const code of needed) {
+    const symbol = contracts[code];
+    if (!symbol) continue;
+    const filter = `(SECURITY_CODE="${symbol}")(TRADE_DATE='${tradeDate}')(TYPE="0")`;
+    const url = `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_FUTU_DAILYPOSITION&columns=ALL&filter=${encodeURIComponent(filter)}&pageNumber=1&pageSize=20&source=WEB&client=WEB`;
+    try {
+      const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0", Referer: "https://data.eastmoney.com/" } });
+      const json = (await res.json()) as any;
+      const rows = json?.result?.data || json?.data || [];
+      const citic = rows.find((r: any) => String(r.MEMBER_NAME_ABBR || "").includes("中信期货") || String(r.ORG_NAME_ABBR_NEW || "").includes("中信期货"));
+      if (citic) {
+        holdings[code] = {
+          long: Number(citic.LONG_POSITION) || 0,
+          short: Number(citic.SHORT_POSITION) || 0,
+        };
+      }
+    } catch (e: any) {
+      console.error(`[CITIC futures] 东财 ${code} 失败:`, e.message);
+    }
+  }
+  if (Object.keys(holdings).length < 4) return null;
+  return {
+    date: tradeDate,
+    ifLong: holdings.IF.long, ifShort: holdings.IF.short,
+    icLong: holdings.IC.long, icShort: holdings.IC.short,
+    imLong: holdings.IM.long, imShort: holdings.IM.short,
+    ihLong: holdings.IH.long, ihShort: holdings.IH.short,
+  };
+}
+
+async function fetchTushareCITICHoldings(tradeDate: string): Promise<FuturesData | null> {
+  const symbols = ["IF", "IC", "IM", "IH"];
+  const holdings: Record<string, { long: number; short: number }> = {};
+  for (const prefix of symbols) {
+    try {
+      // 使用近月合约近似（如 IF2606）
+      const year = tradeDate.slice(2, 4);
+      const month = tradeDate.slice(4, 6);
+      const symbol = `${prefix}${year}${month}`;
+      const j = await callTushare("fut_holding", { trade_date: tradeDate, symbol, exchange: "CFFEX" },
+        "trade_date,symbol,broker,long_hld,short_hld");
+      const rows = j.data?.items || [];
+      const citic = rows.find((row: any[]) => String(row[2]).includes("中信期货"));
+      if (citic) {
+        holdings[prefix] = { long: Number(citic[3]) || 0, short: Number(citic[4]) || 0 };
+      }
+    } catch (e: any) {
+      console.error(`[CITIC futures] Tushare ${prefix} 失败:`, e.message);
+    }
+  }
+  if (Object.keys(holdings).length < 4) return null;
+  return {
+    date: tradeDate,
+    ifLong: holdings.IF.long, ifShort: holdings.IF.short,
+    icLong: holdings.IC.long, icShort: holdings.IC.short,
+    imLong: holdings.IM.long, imShort: holdings.IM.short,
+    ihLong: holdings.IH.long, ihShort: holdings.IH.short,
+  };
+}
+
+// ============================================================
+// 辅助函数
+// ============================================================
+
+function calcMarketScore(limitUpCount: number, limitDownCount: number): number {
+  for (const rule of marketConfig.marketScoreRules) {
+    const upOk = rule.limitUpGt === undefined || limitUpCount > rule.limitUpGt;
+    const upLowOk = rule.limitUpLt === undefined || limitUpCount < rule.limitUpLt;
+    const downOk = rule.limitDownGt === undefined || limitDownCount > rule.limitDownGt;
+    const downLowOk = rule.limitDownLt === undefined || limitDownCount < rule.limitDownLt;
+    if (upOk && upLowOk && downOk && downLowOk) {
+      return rule.score;
+    }
+  }
+  return 50;
+}
+
+// ============================================================
+
+// ============================================================
+// 四维度评分系统
+// ============================================================
+
+
+export const stockRouter = createRouter({
+
+  // 🆕 批量获取股票基础信息（行业），避免前端使用硬编码 sector
+  getStockBasics: publicQuery
+    .input(z.object({ tickers: z.array(z.string()).min(1).max(50) }))
+    .query(async ({ input }) => {
+      const basicMap = await getStockBasicMap();
+      return input.tickers.map((ticker) => {
+        const tsCode = normalizeTicker(ticker);
+        const basic = basicMap.get(tsCode);
+        return {
+          ticker,
+          name: basic?.name,
+          industry: basic?.industry,
+          sector: basic?.industry || "自定义",
+        };
+      });
+    }),
+
+  getMarketSentiment: publicQuery
+    .input(z.object({ ticker: z.string().optional(), focusKeywords: z.array(z.string()).optional() }))
+    .query(async ({ input }) => {
+      const lastTradeDate = await getLatestTradeDateWithData();
+      const keywordKey = (input.focusKeywords || []).join(",");
+      const cacheKey = getMarketSentimentCacheKey(lastTradeDate, input.ticker) + `:${keywordKey}`;
+      const cached = marketSentimentCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.data;
+      }
+
+      let limitUpCount = 0, limitDownCount = 0, upCount = 0, downCount = 0;
+      let strongSectors: string[] = [];
+      let weakSectors: string[] = [];
+      let marketScore: number | null = null;
+      let source = "";
+
+      let topGainers: SectorInfo[] = [];
+      let topLosers: SectorInfo[] = [];
+      let focusSectors: SectorInfo[] = [];
+      let sectorDistribution: { name: string; upNums: number }[] = [];
+      let limitUpStats: LimitUpStats = { total: 0, first: 0, second: 0, third: 0, fourth: 0, fifth: 0, ultra: 0 };
+      let limitUpConceptStats: Array<{ name: string; count: number }> = [];
+      let limitDownConceptStats: Array<{ name: string; count: number }> = [];
+      let limitUpIndustryStats: Array<{ name: string; count: number }> = [];
+      let limitDownIndustryStats: Array<{ name: string; count: number }> = [];
+      let ultraLimitUpList: Array<{ code: string; name: string; boards: number; concepts: string[] }> = [];
+      let usStockConcepts: Array<{ symbol: string; label: string; name: string; price: number; change: number; changePct: number; time: string }> = [];
+      let stockIndustry: string | undefined;
+      let stockSectorContext: { name: string; pctChg: number; rankByPct: number; position: string } | undefined;
+
+      try {
+        // 1. 涨停/跌停基础统计
+        const upRes = await callTushare("limit_list_d", { trade_date: lastTradeDate, limit_type: "U" }, "ts_code,trade_date,pct_chg");
+        const upItems = upRes.data?.items || [];
+        limitUpCount = upItems.length;
+        const downRes = await callTushare("limit_list_d", { trade_date: lastTradeDate, limit_type: "D" }, "ts_code,trade_date,pct_chg");
+        const downItems = downRes.data?.items || [];
+        limitDownCount = downItems.length;
+
+        upCount = upItems.filter((item: any[]) => (Number(item[2]) || 0) > 0).length;
+        downCount = downItems.filter((item: any[]) => (Number(item[2]) || 0) < 0).length;
+
+        if (limitUpCount > 0 || limitDownCount > 0) {
+          marketScore = calcMarketScore(limitUpCount, limitDownCount);
+          source = `Tushare(涨停${limitUpCount}/跌停${limitDownCount})`;
+        }
+
+        // 2. 市场面：板块涨幅排名 + 个股行业相对位置
+        try {
+          const ranking = await getSectorRanking(lastTradeDate, input.ticker);
+          topGainers = ranking.topGainers;
+          topLosers = ranking.topLosers;
+          strongSectors = ranking.topGainers.map(s => s.name);
+          weakSectors = ranking.topLosers.map(s => s.name);
+          stockIndustry = ranking.stockIndustry;
+          stockSectorContext = ranking.stockSectorContext;
+        } catch (e: any) {
+          console.warn("[market] 板块数据获取失败:", e.message);
+        }
+
+        // 2.5 情绪面：涨停个股的行业分布
+        try {
+          const basicMap = await getStockBasicMap();
+          const industryCount = new Map<string, number>();
+          for (const item of upItems) {
+            const code = String(item[0]);
+            const industry = basicMap.get(code)?.industry;
+            if (industry) {
+              industryCount.set(industry, (industryCount.get(industry) || 0) + 1);
+            }
+          }
+          sectorDistribution = [...industryCount.entries()]
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 5)
+            .map(([name, upNums]) => ({ name, upNums }));
+        } catch (e: any) {
+          console.warn("[market] 涨停行业分布失败:", e.message);
+        }
+
+        // 2.8 情绪面：涨停/跌停个股概念排名
+        try {
+          limitUpConceptStats = await getLimitConceptStats(lastTradeDate, "U", 5);
+          limitDownConceptStats = await getLimitConceptStats(lastTradeDate, "D", 3);
+        } catch (e: any) {
+          console.warn("[market] 涨跌停概念排名失败:", e.message);
+        }
+
+        // 2.9 情绪面：涨停/跌停个股行业排名（更明确的板块归属）
+        try {
+          limitUpIndustryStats = await getLimitIndustryStats(lastTradeDate, "U", 5);
+          limitDownIndustryStats = await getLimitIndustryStats(lastTradeDate, "D", 3);
+        } catch (e: any) {
+          console.warn("[market] 涨跌停行业排名失败:", e.message);
+        }
+
+        // 3. 情绪面：连板统计
+        try {
+          limitUpStats = await getLimitUpStats(lastTradeDate);
+        } catch (e: any) {
+          console.warn("[market] 连板统计失败:", e.message);
+        }
+
+        // 3.5 情绪面：3 板及以上涨停股名单
+        try {
+          ultraLimitUpList = await getUltraLimitUpList(lastTradeDate);
+        } catch (e: any) {
+          console.warn("[market] 高位连板股失败:", e.message);
+        }
+      } catch (e: any) {
+        console.error("[market] Tushare limit_list_d获取失败:", e.message);
+      }
+
+      // 4. 焦点概念：AI / CPO / 光模块 等
+      try {
+        focusSectors = await getFocusSectors(lastTradeDate, input.focusKeywords);
+      } catch (e: any) {
+        console.warn("[market] 焦点概念失败:", e.message);
+      }
+
+      // 5. 隔夜美股概念龙头（与 A 股情绪联动）
+      try {
+        usStockConcepts = await getUsStockConcepts();
+      } catch (e: any) {
+        console.warn("[market] 美股概念失败:", e.message);
+      }
+
+      // 6. 昨日涨停股今日收益（赚钱效应）
+      const yesterdayLimitUpReturn = await getYesterdayLimitUpReturn(lastTradeDate);
+
+      // 7. 主线板块强度
+      const mainlineSectorStats = await getMainlineSectorStats(lastTradeDate);
+
+      const upDownRatio = downCount === 0 ? upCount : upCount / downCount;
+
+      const sentiment = marketScore === null ? "❌ 获取失败" : marketScore >= 80 ? "🔥 盘面极强" : marketScore >= 65 ? "📈 盘面偏强" : marketScore <= 20 ? "❄️ 盘面极弱" : marketScore <= 35 ? "📉 盘面偏弱" : "➖ 盘面中性";
+
+      const marketStress = detectMarketStress({
+        marketScore,
+        limitUpCount,
+        limitDownCount,
+        upCount,
+        downCount,
+        ret1d: 0, // 市场层面不针对个股，个股涨跌幅由调用方补充
+      });
+
+      const result = {
+        limitUpCount, limitDownCount, upCount, downCount,
+        upDownRatio,
+        strongSectors, weakSectors,
+        topGainers, topLosers,
+        focusSectors,
+        sectorDistribution,
+        limitUpStats,
+        limitUpConceptStats,
+        limitDownConceptStats,
+        limitUpIndustryStats,
+        limitDownIndustryStats,
+        ultraLimitUpList,
+        usStockConcepts,
+        yesterdayLimitUpReturn,
+        mainlineSectorStats,
+        stockIndustry,
+        stockSectorContext,
+        marketScore, sentiment, source,
+        marketStress,
+        updatedAt: new Date().toISOString(),
+      };
+      marketSentimentCache.set(cacheKey, { data: result, expiresAt: Date.now() + MARKET_SENTIMENT_TTL });
+      return result;
+    }),
+
+  getNewsSentiment: publicQuery
+    .input(z.object({ ticker: z.string(), name: z.string().optional() }))
+    .query(async ({ input }) => {
+      const tsCode = normalizeTicker(input.ticker);
+      const news = await fetchNewsForStock(tsCode, input.name || tsCode);
+      return news;
+    }),
+
+  getRealtimeQuotes: publicQuery
+    .input(z.object({ tickers: z.array(z.string()) }))
+    .query(async ({ input }) => {
+      const records: Record<string, { price: number; change: number; changePct: number; open: number; high: number; low: number; prevClose: number; volume: number; name: string }> = {};
+
+      // Normalize tickers to exchange-suffixed format
+      const normalizedTickers = input.tickers.map(normalizeTicker);
+
+      // 1. 腾讯财经实时行情（主数据源）
+      try {
+        const codes = normalizedTickers.map(t => {
+          const code = t.split(".")[0];
+          if (t.endsWith(".SH")) return `sh${code}`;
+          if (t.endsWith(".BJ")) return `bj${code}`;
+          return `sz${code}`;
+        }).join(",");
+        const url = `http://qt.gtimg.cn/q=${codes}`;
+        const resp = await fetch(url, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            Referer: "http://qt.gtimg.cn/",
+          },
+        });
+        const buf = await resp.arrayBuffer();
+        const text = iconv.decode(Buffer.from(buf), "gbk");
+        for (const line of text.split(";")) {
+          const m = line.match(/v_(\w+)="([^"]*)"/);
+          if (!m) continue;
+          const rawCode = m[1]; // e.g. sz002460
+          const parts = m[2].split("~");
+          if (parts.length < 35) continue;
+          const ticker = `${rawCode.slice(2).toUpperCase()}.${rawCode.slice(0, 2).toUpperCase() === "SH" ? "SH" : rawCode.slice(0, 2).toUpperCase() === "BJ" ? "BJ" : "SZ"}`;
+          const price = Number(parts[3]);
+          const prevClose = Number(parts[4]);
+          if (price <= 0 || prevClose <= 0) continue;
+          records[ticker] = {
+            name: String(parts[1] || ""),
+            price,
+            prevClose,
+            open: Number(parts[5]) || prevClose,
+            high: Number(parts[33]) || price,
+            low: Number(parts[34]) || price,
+            volume: Number(parts[6]) || 0,
+            change: Number(parts[31]) || Number((price - prevClose).toFixed(2)),
+            changePct: Number(parts[32]) || Number(((price - prevClose) / prevClose * 100).toFixed(2)),
+          };
+        }
+        if (Object.keys(records).length === normalizedTickers.length) return records;
+      } catch (err: any) {
+        console.error("[getRealtimeQuotes] 腾讯财经失败:", err.message);
+      }
+
+      // 2. Tushare 降级：仅补充腾讯未返回的股票
+      const missing = normalizedTickers.filter(t => !records[t]);
+      for (const tsCode of missing) {
+        try {
+          const t = await fetchTushareRealtime(tsCode);
+          if (t) {
+            records[tsCode] = {
+              price: t.price, prevClose: t.prevClose, open: t.open, high: t.high, low: t.low,
+              volume: t.volume, change: t.change, changePct: t.change,
+              name: tsCode,
+            };
+          }
+        } catch (err: any) {
+          console.error(`[getRealtimeQuotes] Tushare ${tsCode} 失败:`, err.message);
+        }
+      }
+      return records;
+    }),
+
+  getCITICFutures: publicQuery
+    .input(z.object({ tradeDate: z.string().optional() }))
+    .query(async ({ input }) => {
+      const tradeDate = input.tradeDate || getLastTradeDate();
+      const formatted = tradeDate.replace(/-/g, "");
+
+      // 1. 东方财富
+      try {
+        const data = await fetchEastmoneyCITICHoldings(tradeDate);
+        if (data) return { date: data.date, items: [data], source: "eastmoney" };
+      } catch (e: any) {
+        console.error("[getCITICFutures] 东方财富失败:", e.message);
+      }
+
+      // 2. Tushare 降级
+      try {
+        const data = await fetchTushareCITICHoldings(formatted);
+        if (data) return { date: data.date, items: [data], source: "tushare" };
+      } catch (e: any) {
+        console.error("[getCITICFutures] Tushare失败:", e.message);
+      }
+
+      return { date: tradeDate, items: [] as FuturesData[], source: "none" };
+    }),
+
+  // 批量获取股票历史日线（用于首页指标计算）
+  getDailyHistory: publicQuery
+    .input(z.object({ tickers: z.array(z.string()), days: z.number().min(5).max(120).default(60) }))
+    .query(async ({ input }) => {
+      const { tickers, days } = input;
+      const { start, end } = getDateRange(days);
+      const result: Record<string, { dates: string[]; opens: number[]; highs: number[]; lows: number[]; closes: number[]; volumes: number[]; source: string }> = {};
+
+      for (const ticker of tickers) {
+        try {
+          const tsCode = normalizeTicker(ticker);
+          const daily = await callTushare(
+            "daily",
+            { ts_code: tsCode, start_date: start, end_date: end },
+            "trade_date,open,high,low,close,vol"
+          );
+          const items = daily.data!.items
+            .map((item: any[]) => ({
+              date: String(item[0]),
+              open: Number(item[1]) || 0,
+              high: Number(item[2]) || 0,
+              low: Number(item[3]) || 0,
+              close: Number(item[4]) || 0,
+              volume: Number(item[5]) || 0,
+            }))
+            .sort((a: any, b: any) => a.date.localeCompare(b.date));
+
+          result[normalizeTicker(ticker)] = {
+            dates: items.map((i) => i.date),
+            opens: items.map((i) => i.open),
+            highs: items.map((i) => i.high),
+            lows: items.map((i) => i.low),
+            closes: items.map((i) => i.close),
+            volumes: items.map((i) => i.volume),
+            source: "tushare",
+          };
+        } catch (e: any) {
+          console.error(`[getDailyHistory] ${ticker} 失败:`, e.message);
+        }
+      }
+
+      return result;
+    }),
+
+});

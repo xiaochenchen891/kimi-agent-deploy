@@ -1,0 +1,66 @@
+/**
+ * 市场压力 / 极端行情检测
+ * 基于 marketSentiment 与个股涨跌幅判断当前市场状态。
+ */
+
+import type { MarketStress, MarketStressLevel } from "@/types/decision";
+import { getMarketStressConfig, type MarketStressRule } from "../config/market-stress-config";
+
+export interface MarketStressInput {
+  marketScore: number | null;
+  limitUpCount: number;
+  limitDownCount: number;
+  upCount?: number;
+  downCount?: number;
+  ret1d: number;
+}
+
+function formatReason(rule: MarketStressRule, value: number): string {
+  return typeof rule.reason === "function" ? rule.reason(value) : rule.reason;
+}
+
+export function detectMarketStress(input: MarketStressInput): MarketStress {
+  const { marketScore, limitUpCount, limitDownCount, upCount = 0, downCount = 0, ret1d } = input;
+  const config = getMarketStressConfig();
+  const reasons: string[] = [];
+
+  // Market-wide stress: check most severe first
+  for (const rule of config.rules) {
+    if (rule.marketScoreLe !== undefined && marketScore !== null && marketScore <= rule.marketScoreLe) {
+      reasons.push(formatReason(rule, marketScore));
+      break;
+    }
+    if (rule.limitDownGt !== undefined && limitDownCount > rule.limitDownGt) {
+      reasons.push(formatReason(rule, limitDownCount));
+      break;
+    }
+    if (rule.upDownRatioLt !== undefined && downCount > 0 && upCount / downCount < rule.upDownRatioLt) {
+      reasons.push(formatReason(rule, upCount / downCount));
+      break;
+    }
+    if (rule.limitUpGt !== undefined && limitUpCount > rule.limitUpGt) {
+      reasons.push(formatReason(rule, limitUpCount));
+      break;
+    }
+  }
+
+  let level: MarketStressLevel = "normal";
+  if (reasons.some((r) => r.includes("极端") || r.includes("恐慌") || r.includes("普跌"))) {
+    level = "extreme";
+  } else if (reasons.length > 0) {
+    level = "elevated";
+  }
+
+  // Individual limit move
+  const threshold = config.individualLimitMoveThreshold;
+  const individualLimitMove = ret1d >= threshold || ret1d <= -threshold;
+  if (individualLimitMove) {
+    reasons.push(`个股单日涨跌幅 ${ret1d.toFixed(2)}% 触及涨跌停，波动剧烈`);
+  }
+
+  return {
+    level,
+    reasons,
+    individualLimitMove,
+  };
+}

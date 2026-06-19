@@ -1,0 +1,33 @@
+import { Routes, Route } from 'react-router-dom'
+import Home from './pages/Home'
+import CITICFutures from './pages/CITICFutures'
+import Login from './pages/Login'
+import NotFound from './pages/NotFound'
+import { AuthGuard } from './components/AuthGuard'
+
+function ProtectedHome() {
+  return (
+    <AuthGuard>
+      <Home />
+    </AuthGuard>
+  )
+}
+
+function ProtectedCITICFutures() {
+  return (
+    <AuthGuard>
+      <CITICFutures />
+    </AuthGuard>
+  )
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/" element={<ProtectedHome />} />
+      <Route path="/citic-futures" element={<ProtectedCITICFutures />} />
+      <Route path="/login" element={<Login />} />
+      <Route path="*" element={<NotFound />} />
+    </Routes>
+  )
+}

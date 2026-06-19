@@ -1,0 +1,401 @@
+/**
+ * 技术面分析器（维度化加权评分）
+ *
+ * 把技术面拆成 5 个独立维度，每个维度内部 0-100 分，再按权重汇总。
+ * 避免同一类信号反复扣分/加分，得分结构更清晰、可解释。
+ */
+
+import { calcKeyLevels } from "@/lib/levels";
+import { getSectorTechnicalThresholds } from "@/lib/config/technical-config";
+import type { TechnicalThresholds } from "@/lib/config/technical-config";
+
+export interface WarningItem {
+  level: "critical" | "warning" | "caution";
+  type: string;
+  msg: string;
+}
+
+export interface TechnicalInput {
+  prices: number[];          // 收盘价序列，按时间升序（仅用于关键价位）
+  volumes: number[];         // 成交量序列（仅用于关键价位）
+  close: number;             // 最新收盘价（仅用于关键价位）
+  ticker?: string;           // 股票代码，用于按板块动态调整关键价位百分比
+  sector?: string;           // 板块，用于识别银行等低波动板块
+  rsi: number;
+  macd: number;
+  macdDea?: number;
+  macdHist?: number;
+  macdCross?: "golden" | "dead" | "none";
+  kdjK?: number;
+  kdjD?: number;
+  kdjJ?: number;
+  kdjCross?: "golden" | "dead" | "none";
+  obv?: number;
+  obvMa5?: number;
+  pdi?: number;
+  mdi?: number;
+  adx?: number;
+  ma5: number;
+  ma10: number;
+  ma20: number;
+  volRatio: number;
+  ret1d: number;
+  ret5d: number;
+  bbPos: number;
+  bias5: number;
+  warnings?: WarningItem[];
+  // 以下字段已被移除，不再参与技术面评分：
+  // - ret20d：长期涨幅对短线操作参考性弱，且未被使用
+  // - bias20：与 bias5 高度相关，容易造成重复计分
+  // - consecutive：已通过 dim.up / riskScore 体现，避免在技术预警维度重复扣分
+}
+
+export interface PriceLevels {
+  support: number;
+  resistance: number;
+  addPrice: number;
+  reducePrice: number;
+  exitPrice: number;
+  stopLoss: number;
+}
+
+export interface TechnicalAnalysis {
+  score: number;        // 0-100，越高越偏多
+  trend: "up" | "down" | "sideways";
+  levels: PriceLevels;
+  evidence: string[];
+  breakdown: {
+    total: number;
+    dimensions: { name: string; weight: number; score: number; evidence: string }[];
+  };
+}
+
+const DIMENSION_WEIGHTS = {
+  trend: 0.30,
+  momentum: 0.25,
+  overboughtOversold: 0.20,
+  volumePrice: 0.15,
+  warnings: 0.10,
+};
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, n));
+}
+
+interface DimensionResult {
+  score: number;
+  evidence: string;
+}
+
+function scoreTrend(
+  ma5: number,
+  ma10: number,
+  ma20: number,
+  adx: number | undefined,
+  pdi: number | undefined,
+  mdi: number | undefined,
+  cfg: TechnicalThresholds,
+): DimensionResult {
+  let score = 50;
+  const reasons: string[] = [];
+
+  if (ma5 > ma10 && ma10 > ma20) {
+    score = 80;
+    reasons.push("均线多头排列");
+  } else if (ma5 < ma10 && ma10 < ma20) {
+    score = 20;
+    reasons.push("均线空头排列");
+  } else {
+    score = 50;
+    reasons.push("均线缠绕");
+  }
+
+  if (adx !== undefined && adx > cfg.adx.trendStrong && pdi !== undefined && mdi !== undefined) {
+    if (pdi > mdi) {
+      score += 15;
+      reasons.push(`ADX=${adx.toFixed(1)} 上升趋势强劲`);
+    } else {
+      score -= 15;
+      reasons.push(`ADX=${adx.toFixed(1)} 下降趋势强劲`);
+    }
+  }
+
+  score = clamp(score, 0, 100);
+  return { score, evidence: reasons.join("，") };
+}
+
+function scoreMomentum(
+  macd: number,
+  macdDea: number | undefined,
+  macdCross: "golden" | "dead" | "none" | undefined,
+  kdjK: number | undefined,
+  kdjD: number | undefined,
+  kdjJ: number | undefined,
+  kdjCross: "golden" | "dead" | "none" | undefined,
+  cfg: TechnicalThresholds,
+): DimensionResult {
+  let score = 50;
+  const reasons: string[] = [];
+
+  // MACD 柱
+  if (macd > cfg.macd.neutralThreshold) {
+    score += 20;
+    reasons.push("MACD红柱");
+  } else {
+    score -= 20;
+    reasons.push("MACD绿柱");
+  }
+
+  // MACD 金叉/死叉
+  if (macdCross === "golden") {
+    score += 20;
+    reasons.push("MACD金叉");
+  } else if (macdCross === "dead") {
+    score -= 20;
+    reasons.push("MACD死叉");
+  }
+
+  // DIF-DEA 收敛：上涨动能减弱
+  if (macdDea !== undefined && macdDea !== 0) {
+    const distance = ((macd - macdDea) / Math.abs(macdDea)) * 100;
+    if (macd > cfg.macd.neutralThreshold && distance > 0 && distance < 5) {
+      score -= 10;
+      reasons.push("DIF-DEA收敛");
+    }
+  }
+
+  // KDJ
+  if (kdjCross === "golden") {
+    score += 15;
+    reasons.push(`KDJ金叉(K=${kdjK?.toFixed(1)},D=${kdjD?.toFixed(1)})`);
+  } else if (kdjCross === "dead") {
+    score -= 15;
+    reasons.push(`KDJ死叉(K=${kdjK?.toFixed(1)},D=${kdjD?.toFixed(1)})`);
+  }
+
+  if (kdjJ !== undefined) {
+    if (kdjJ > cfg.kdj.overbought) {
+      score -= 10;
+      reasons.push(`KDJ-J=${kdjJ.toFixed(1)}超买`);
+    } else if (kdjJ < cfg.kdj.oversold) {
+      score += 10;
+      reasons.push(`KDJ-J=${kdjJ.toFixed(1)}超卖`);
+    }
+  }
+
+  score = clamp(score, 0, 100);
+  return { score, evidence: reasons.join("，") };
+}
+
+function scoreOverboughtOversold(
+  rsi: number,
+  bias5: number,
+  bbPos: number,
+  cfg: TechnicalThresholds,
+): DimensionResult {
+  let score = 50;
+  const reasons: string[] = [];
+
+  // RSI：分段打分，避免非线性跳跃
+  if (rsi >= cfg.rsi.overboughtCritical) {
+    score -= 25;
+    reasons.push(`RSI=${rsi.toFixed(1)}严重超买`);
+  } else if (rsi >= cfg.rsi.overbought) {
+    score -= 15;
+    reasons.push(`RSI=${rsi.toFixed(1)}超买`);
+  } else if (rsi <= cfg.rsi.oversoldCritical) {
+    score += 25;
+    reasons.push(`RSI=${rsi.toFixed(1)}严重超卖`);
+  } else if (rsi <= cfg.rsi.oversold) {
+    score += 15;
+    reasons.push(`RSI=${rsi.toFixed(1)}超卖`);
+  }
+
+  // 乖离率
+  if (bias5 > cfg.bias5.overbought) {
+    score -= 20;
+    reasons.push(`乖离率${bias5.toFixed(1)}%偏高`);
+  } else if (bias5 < cfg.bias5.oversold) {
+    score += 20;
+    reasons.push(`乖离率${bias5.toFixed(1)}%偏低`);
+  }
+
+  // 布林带位置
+  if (bbPos > cfg.bbPos.upperHigh) {
+    score -= 15;
+    reasons.push("接近布林带上轨");
+  } else if (bbPos < cfg.bbPos.lowerExtreme) {
+    score += 15;
+    reasons.push("接近布林带下轨");
+  }
+
+  score = clamp(score, 0, 100);
+  return { score, evidence: reasons.join("，") };
+}
+
+function scoreVolumePrice(
+  ret1d: number,
+  ret5d: number,
+  volRatio: number,
+  obv: number | undefined,
+  obvMa5: number | undefined,
+  cfg: TechnicalThresholds,
+): DimensionResult {
+  let score = 50;
+  const reasons: string[] = [];
+
+  // 量比配合
+  if (volRatio > cfg.volRatio.high && ret1d > 0) {
+    score += 25;
+    reasons.push(`放量上涨（量比${volRatio.toFixed(2)}）`);
+  } else if (volRatio < cfg.volRatio.low && ret1d > 0) {
+    score -= 25;
+    reasons.push(`缩量上涨（量比${volRatio.toFixed(2)}）`);
+  }
+
+  // OBV
+  if (obv !== undefined && obvMa5 !== undefined) {
+    if (ret1d > 0 && obv > obvMa5) {
+      score += 15;
+      reasons.push("OBV放量配合");
+    } else if (ret1d > 0 && obv < obvMa5) {
+      score -= 15;
+      reasons.push("价涨OBV背离");
+    }
+  }
+
+  // 5日涨幅：短期过热/超卖
+  if (ret5d > cfg.ret5d.largeRise) {
+    score -= 15;
+    reasons.push(`5日涨${ret5d.toFixed(1)}%`);
+  } else if (ret5d < cfg.ret5d.largeFall) {
+    score += 15;
+    reasons.push(`5日跌${ret5d.toFixed(1)}%`);
+  }
+
+  score = clamp(score, 0, 100);
+  return { score, evidence: reasons.join("，") };
+}
+
+const LEVEL_RANK = { critical: 3, warning: 2, caution: 1 };
+
+function warningDirection(w: WarningItem): "bullish" | "bearish" {
+  const { type, msg } = w;
+  if (type === "OBV背离") return msg.includes("跌破均线") ? "bearish" : "bullish";
+  if (type === "趋势强化") return msg.includes("上升") ? "bullish" : "bearish";
+  if (type === "布林带变盘") return msg.includes("上突破") ? "bullish" : "bearish";
+  if (["KDJ金叉", "KDJ超卖"].includes(type)) return "bullish";
+  return "bearish";
+}
+
+const CONSECUTIVE_WARNING_TYPES = new Set(["连涨过长", "连涨偏长", "连涨+超买"]);
+
+function scoreWarnings(warnings: WarningItem[]): DimensionResult {
+  if (warnings.length === 0) {
+    return { score: 50, evidence: "暂无预警" };
+  }
+
+  // 同类型取最高级别；连涨天数已在风险分(dim.up/riskScore)中惩罚，避免技术面再扣一次
+  const byType = new Map<string, WarningItem>();
+  for (const w of warnings) {
+    if (CONSECUTIVE_WARNING_TYPES.has(w.type)) continue;
+    const cur = byType.get(w.type);
+    if (!cur || LEVEL_RANK[w.level] > LEVEL_RANK[cur.level]) {
+      byType.set(w.type, w);
+    }
+  }
+
+  if (byType.size === 0) {
+    return { score: 50, evidence: "暂无非连涨类预警" };
+  }
+
+  let score = 50;
+  const reasons: string[] = [];
+  for (const w of byType.values()) {
+    const dir = warningDirection(w);
+    const delta = w.level === "critical" ? 30 : w.level === "warning" ? 20 : 10;
+    score += dir === "bullish" ? delta : -delta;
+    reasons.push(`${w.level}:${w.type}`);
+  }
+
+  score = clamp(score, 0, 100);
+  return { score, evidence: reasons.join("，") };
+}
+
+export function analyzeTechnical(input: TechnicalInput): TechnicalAnalysis {
+  const {
+    prices,
+    volumes,
+    close,
+    ticker,
+    sector,
+    rsi,
+    macd,
+    macdDea,
+    macdCross,
+    kdjK,
+    kdjD,
+    kdjJ,
+    kdjCross,
+    obv,
+    obvMa5,
+    pdi,
+    mdi,
+    adx,
+    ma5,
+    ma10,
+    ma20,
+    volRatio,
+    ret1d,
+    ret5d,
+    bbPos,
+    bias5,
+    warnings = [],
+  } = input;
+
+  const cfg = getSectorTechnicalThresholds(sector);
+  const trendResult = scoreTrend(ma5, ma10, ma20, adx, pdi, mdi, cfg);
+  const momentumResult = scoreMomentum(macd, macdDea, macdCross, kdjK, kdjD, kdjJ, kdjCross, cfg);
+  const ooResult = scoreOverboughtOversold(rsi, bias5, bbPos, cfg);
+  const vpResult = scoreVolumePrice(ret1d, ret5d, volRatio, obv, obvMa5, cfg);
+  const warningResult = scoreWarnings(warnings);
+
+  const score = Math.round(
+    trendResult.score * DIMENSION_WEIGHTS.trend +
+      momentumResult.score * DIMENSION_WEIGHTS.momentum +
+      ooResult.score * DIMENSION_WEIGHTS.overboughtOversold +
+      vpResult.score * DIMENSION_WEIGHTS.volumePrice +
+      warningResult.score * DIMENSION_WEIGHTS.warnings,
+  );
+
+  // 趋势判断独立输出，用于展示和下游决策
+  let trend: "up" | "down" | "sideways" = "sideways";
+  if (ma5 > ma10 && ma10 > ma20) trend = "up";
+  else if (ma5 < ma10 && ma10 < ma20) trend = "down";
+
+  const dimensions = [
+    { name: "趋势", weight: DIMENSION_WEIGHTS.trend, score: trendResult.score, evidence: trendResult.evidence },
+    { name: "动量", weight: DIMENSION_WEIGHTS.momentum, score: momentumResult.score, evidence: momentumResult.evidence },
+    { name: "超买超卖", weight: DIMENSION_WEIGHTS.overboughtOversold, score: ooResult.score, evidence: ooResult.evidence },
+    { name: "量价", weight: DIMENSION_WEIGHTS.volumePrice, score: vpResult.score, evidence: vpResult.evidence },
+    { name: "技术预警", weight: DIMENSION_WEIGHTS.warnings, score: warningResult.score, evidence: warningResult.evidence },
+  ];
+
+  const evidence = dimensions.map(
+    (d) => `${d.name}（${Math.round(d.weight * 100)}%）${d.score}分：${d.evidence}`,
+  );
+  evidence.push(`技术面综合得分：${score}分`);
+
+  const levels = calcKeyLevels(prices, volumes, close, ticker, sector);
+
+  return {
+    score,
+    trend,
+    levels,
+    evidence,
+    breakdown: {
+      total: score,
+      dimensions,
+    },
+  };
+}
