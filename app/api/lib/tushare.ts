@@ -1,4 +1,5 @@
 import { getMarketConfig } from "./config/market-config";
+import { getDataSourceConfig } from "./config/data-source-config";
 
 export interface TushareResponse {
   code: number;
@@ -6,7 +7,7 @@ export interface TushareResponse {
   data?: { items: any[][] };
 }
 
-const TUSHARE_API_URL = "https://api.tushare.pro";
+const { baseUrl: TUSHARE_API_URL } = getDataSourceConfig().tushare;
 
 export async function callTushare(
   apiName: string,

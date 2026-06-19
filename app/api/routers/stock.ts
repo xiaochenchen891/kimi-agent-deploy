@@ -4,6 +4,7 @@ import { createRouter, publicQuery } from "../middleware";
 import { normalizeTicker } from "../lib/ticker";
 import { detectMarketStress } from "../lib/analyzers/market-stress";
 import { getMarketConfig } from "../lib/config/market-config";
+import { getDataSourceConfig } from "../lib/config/data-source-config";
 import { callTushare } from "../lib/tushare";
 
 // ============================================================
@@ -36,6 +37,7 @@ interface TushareRealtime {
 // 简单服务端缓存：按交易日 + ticker 缓存市场情绪，避免同一时间段重复调用 Tushare
 const marketSentimentCache = new Map<string, { data: any; expiresAt: number }>();
 const marketConfig = getMarketConfig();
+const dataSourceConfig = getDataSourceConfig();
 const MARKET_SENTIMENT_TTL = marketConfig.marketSentimentTTL;
 
 function getMarketSentimentCacheKey(tradeDate: string, ticker?: string) {
@@ -158,23 +160,8 @@ export async function getThsSectorNames(): Promise<Map<string, string>> {
 
 // 兜底行业映射：当 Tushare stock_basic 不可用或返回行业为空时使用，
 // 避免所有股票都变成“自定义”，让板块阈值/情绪分析正常生效。
-const SECTOR_FALLBACK: Record<string, { name: string; industry: string }> = {
-  "600519.SH": { name: "贵州茅台", industry: "食品饮料" },
-  "000858.SZ": { name: "五粮液", industry: "食品饮料" },
-  "002594.SZ": { name: "比亚迪", industry: "汽车" },
-  "300750.SZ": { name: "宁德时代", industry: "电气设备" },
-  "600036.SH": { name: "招商银行", industry: "银行" },
-  "000001.SZ": { name: "平安银行", industry: "银行" },
-  "600276.SH": { name: "恒瑞医药", industry: "医药" },
-  "000333.SZ": { name: "美的集团", industry: "家用电器" },
-  "600900.SH": { name: "长江电力", industry: "电力" },
-  "688981.SH": { name: "中芯国际", industry: "半导体" },
-  "603501.SH": { name: "韦尔股份", industry: "半导体" },
-  "000063.SZ": { name: "中兴通讯", industry: "通信" },
-  "600570.SH": { name: "恒生电子", industry: "计算机" },
-  "300059.SZ": { name: "东方财富", industry: "证券" },
-  "601318.SH": { name: "中国平安", industry: "保险" },
-};
+// 映射表集中维护在 data-source-config.ts。
+const SECTOR_FALLBACK = dataSourceConfig.sectorFallback;
 
 // 🆕 获取全部股票基础信息（长期缓存）
 async function getStockBasicMap(): Promise<Map<string, { name: string; industry: string }>> {
@@ -456,7 +443,7 @@ async function getUltraLimitUpList(tradeDate: string): Promise<Array<{ code: str
     .map(([code]) => code);
 
   // 过滤同花顺风格/宽基分类，只保留行业/主题概念
-  const STYLE_RE = /^同花顺/;
+  const STYLE_RE = dataSourceConfig.regex.style;
   const result: Array<{ code: string; name: string; boards: number; concepts: string[] }> = [];
   for (const code of ultraCodes) {
     const name = basicMap.get(code)?.name || "";
@@ -476,7 +463,7 @@ async function getUltraLimitUpList(tradeDate: string): Promise<Array<{ code: str
 }
 
 // 主线板块关键词（AI 硬件 / 算力 / 半导体 / 通信等）
-const MAINLINE_SECTOR_RE = /CPO|光模块|光通信|芯片|半导体|存储|封测|PCB|算力|服务器|AI|液冷|铜缆/i;
+const MAINLINE_SECTOR_RE = dataSourceConfig.regex.mainlineSector;
 
 // 🆕 统计涨停/跌停个股所属概念的频次排名
 async function getLimitConceptStats(
@@ -492,7 +479,7 @@ async function getLimitConceptStats(
     const sectorNames = await getThsSectorNames();
     // 过滤无引导性的概念：同花顺风格/宽基、融资融券、昨日类指标、A股宽基行业分类、
     // 指数/市场分层/交易通道/机构重仓/技术指标/政策规则/企业属性等
-    const EXCLUDE_CONCEPT_RE = /^(同花顺|融资融券)|昨日|\(A股\)$|指数|主板|股通|QFII|重仓|贝塔值|减持新规|新高|强势|近期|百日|专精特新|国企改革/;
+    const EXCLUDE_CONCEPT_RE = dataSourceConfig.regex.excludeConcept;
     const conceptCount = new Map<string, number>();
 
     for (const item of items) {
@@ -613,11 +600,12 @@ function parseJsonp(text: string): any {
 
 // 🆕 新浪财经 7x24 实时快讯（市场热讯）
 async function fetchSinaHotNews(): Promise<Array<{ time: string; title: string; url: string; src: string }>> {
-  const url = `https://zhibo.sina.com.cn/api/zhibo/feed?callback=liveCallback&page=1&page_size=20&zhibo_id=152&tag_id=0&dire=2&dpc=1&_=${Date.now()}`;
+  const sina = dataSourceConfig.sina;
+  const url = sina.hotNewsUrl();
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 8000);
+  const timer = setTimeout(() => ctrl.abort(), sina.timeoutMs ?? 8000);
   const res = await fetch(url, {
-    headers: { Referer: "https://finance.sina.com.cn/" },
+    headers: { Referer: sina.referer },
     signal: ctrl.signal,
   });
   clearTimeout(timer);
@@ -625,7 +613,7 @@ async function fetchSinaHotNews(): Promise<Array<{ time: string; title: string; 
   const text = await res.text();
   const json = parseJsonp(text);
   const list = json?.result?.data?.feed?.list || [];
-  return list.slice(0, 15).map((item: any) => ({
+  return list.slice(0, sina.hotNewsCount).map((item: any) => ({
     time: String(item.create_time || ""),
     title: String(item.rich_text || "").replace(/<[^>]+>/g, ""),
     url: String(item.docurl || ""),
@@ -635,15 +623,16 @@ async function fetchSinaHotNews(): Promise<Array<{ time: string; title: string; 
 
 // 🆕 新浪财经个股公告页（GB2312 HTML）
 async function fetchSinaAnnouncements(code: string): Promise<Array<{ date: string; title: string; url: string }>> {
+  const sina = dataSourceConfig.sina;
   const shortCode = code.split(".")[0];
-  const url = `https://vip.stock.finance.sina.com.cn/corp/view/vCB_AllBulletin.php?stockid=${shortCode}`;
+  const url = sina.announcementsUrl(shortCode);
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 8000);
+  const timer = setTimeout(() => ctrl.abort(), sina.timeoutMs ?? 8000);
   const res = await fetch(url, {
     headers: {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      "User-Agent": sina.userAgent,
       Accept: "text/html,application/xhtml+xml",
-      Referer: "https://finance.sina.com.cn/",
+      Referer: sina.referer,
     },
     signal: ctrl.signal,
   });
@@ -666,7 +655,7 @@ async function fetchSinaAnnouncements(code: string): Promise<Array<{ date: strin
     return {
       date: dateMatch?.[1] || "",
       title: linkMatch?.[2]?.trim() || "",
-      url: linkMatch?.[1] ? (linkMatch[1].startsWith("http") ? linkMatch[1] : `https://vip.stock.finance.sina.com.cn${linkMatch[1]}`) : "",
+      url: linkMatch?.[1] ? (linkMatch[1].startsWith("http") ? linkMatch[1] : `${sina.announcementBaseUrl}${linkMatch[1]}`) : "",
     };
   }).filter((x) => x.title);
 }
@@ -676,14 +665,15 @@ async function fetchSinaAnnouncements(code: string): Promise<Array<{ date: strin
 const US_CONCEPT_LEADERS = marketConfig.usConceptLeaders;
 
 async function getUsStockConcepts(): Promise<Array<{ symbol: string; label: string; name: string; price: number; change: number; changePct: number; time: string }>> {
+  const sina = dataSourceConfig.sina;
   const symbols = US_CONCEPT_LEADERS.map((s) => `gb_${s.symbol}`).join(",");
-  const url = `https://hq.sinajs.cn/list=${symbols}`;
+  const url = sina.usConceptUrl(symbols);
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), marketConfig.sinaTimeoutMs);
+  const timer = setTimeout(() => ctrl.abort(), sina.timeoutMs);
   const res = await fetch(url, {
     headers: {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-      Referer: "https://finance.sina.com.cn/",
+      "User-Agent": sina.userAgent,
+      Referer: sina.referer,
     },
     signal: ctrl.signal,
   });
@@ -717,6 +707,7 @@ function extractStockCode(tsCode: string): string {
 
 // 🆕 东方财富个股高讨论度内容（财经新闻 + 投资者问董秘 + 股吧热帖）
 async function fetchEastmoneyTopicNews(name: string, tsCode?: string): Promise<Array<{ rank: number; title: string; hot: string; url: string }>> {
+  const em = dataSourceConfig.eastmoney;
   const results: Array<{ rank: number; title: string; hot: string; url: string }> = [];
 
   // 1. 股吧热帖（按阅读 + 评论排序）
@@ -724,9 +715,9 @@ async function fetchEastmoneyTopicNews(name: string, tsCode?: string): Promise<A
   if (stockCode) {
     try {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 8000);
-      const res = await fetch(`https://guba.eastmoney.com/list,${stockCode}.html`, {
-        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", Referer: "https://guba.eastmoney.com/" },
+      const timer = setTimeout(() => ctrl.abort(), em.timeoutMs);
+      const res = await fetch(em.gubaListUrl(stockCode), {
+        headers: { "User-Agent": em.userAgent, Referer: "https://guba.eastmoney.com/" },
         signal: ctrl.signal,
       });
       clearTimeout(timer);
@@ -751,7 +742,7 @@ async function fetchEastmoneyTopicNews(name: string, tsCode?: string): Promise<A
               rank: i + 1,
               title: `【股吧】${p.title.slice(0, 60)}`,
               hot: `${p.author || "股友"} · 阅${p.clicks} 评${p.comments}`,
-              url: p.id && p.barCode ? `https://guba.eastmoney.com/news,${p.id},${p.barCode}.html` : "",
+              url: p.id && p.barCode ? em.gubaNewsUrl(p.id, p.barCode) : "",
             });
           }
         }
@@ -764,10 +755,10 @@ async function fetchEastmoneyTopicNews(name: string, tsCode?: string): Promise<A
   // 2. 财经新闻
   try {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
-    const url = `https://searchapi.eastmoney.com/api/suggest/get?input=${encodeURIComponent(name)}&type=20&count=5`;
+    const timer = setTimeout(() => ctrl.abort(), em.timeoutMs);
+    const url = em.suggestUrl(name, 20, 5);
     const res = await fetch(url, {
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", Referer: "https://www.eastmoney.com/" },
+      headers: { "User-Agent": em.userAgent, Referer: "https://www.eastmoney.com/" },
       signal: ctrl.signal,
     });
     clearTimeout(timer);
@@ -781,7 +772,7 @@ async function fetchEastmoneyTopicNews(name: string, tsCode?: string): Promise<A
         rank: results.length + 1,
         title: String(item.title || "").replace(/<[^>]+>/g, ""),
         hot: String(item.mediaName || "东方财富"),
-        url: code ? `https://finance.eastmoney.com/a/${code}.html` : "",
+        url: code ? em.financeArticleUrl(code) : "",
       });
     }
   } catch (e: any) {
@@ -791,10 +782,10 @@ async function fetchEastmoneyTopicNews(name: string, tsCode?: string): Promise<A
   // 3. 投资者问董秘
   try {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
-    const wdUrl = `https://searchapi.eastmoney.com/api/suggest/get?input=${encodeURIComponent(name)}&type=11&count=3`;
+    const timer = setTimeout(() => ctrl.abort(), em.timeoutMs);
+    const wdUrl = em.suggestUrl(name, 11, 3);
     const wdRes = await fetch(wdUrl, {
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", Referer: "https://www.eastmoney.com/" },
+      headers: { "User-Agent": em.userAgent, Referer: "https://www.eastmoney.com/" },
       signal: ctrl.signal,
     });
     clearTimeout(timer);
@@ -808,7 +799,7 @@ async function fetchEastmoneyTopicNews(name: string, tsCode?: string): Promise<A
           rank: results.length + 1,
           title: `【问董秘】${String(item.title || "").replace(/<[^>]+>/g, "").slice(0, 60)}`,
           hot: String(item.securityShortName || "投资者互动"),
-          url: id ? `https://guba.eastmoney.com/news/${id}.html` : "",
+          url: id ? em.gubaNewsUrl(id) : "",
         });
       }
     }
@@ -902,21 +893,21 @@ async function fetchTushareRealtime(tsCode: string): Promise<TushareRealtime | n
 // ============================================================
 
 async function fetchEastmoneyFutureMainContracts(): Promise<Record<string, string>> {
-  const url = "https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_FUTU_POSITIONCODE&columns=TRADE_MARKET_CODE,TRADE_CODE,TRADE_TYPE,SECURITY_CODE,IS_MAINCODE&pageNumber=1&pageSize=500&sortColumns=IS_MAINCODE,SECURITY_CODE&sortTypes=1,-1&source=WEB&client=WEB";
-  const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0", Referer: "https://data.eastmoney.com/" } });
+  const em = dataSourceConfig.eastmoney;
+  const res = await fetch(em.futuresPositionCodeUrl, { headers: { "User-Agent": em.userAgent, Referer: em.referer } });
   const json = (await res.json()) as any;
   const map: Record<string, string> = {};
   if (json?.result?.data) {
     for (const item of json.result.data) {
       const code = String(item.TRADE_CODE || "").toUpperCase();
-      if (["IF", "IC", "IM", "IH"].includes(code) && String(item.IS_MAINCODE) === "1") {
+      if (dataSourceConfig.futures.contracts.includes(code) && String(item.IS_MAINCODE) === "1") {
         map[code] = String(item.SECURITY_CODE);
       }
     }
   } else if (json?.data) {
     for (const item of json.data) {
       const code = String(item.TRADE_CODE || "").toUpperCase();
-      if (["IF", "IC", "IM", "IH"].includes(code) && String(item.IS_MAINCODE) === "1") {
+      if (dataSourceConfig.futures.contracts.includes(code) && String(item.IS_MAINCODE) === "1") {
         map[code] = String(item.SECURITY_CODE);
       }
     }
@@ -926,18 +917,19 @@ async function fetchEastmoneyFutureMainContracts(): Promise<Record<string, strin
 
 async function fetchEastmoneyCITICHoldings(tradeDate: string): Promise<FuturesData | null> {
   const contracts = await fetchEastmoneyFutureMainContracts();
-  const needed = ["IF", "IC", "IM", "IH"];
+  const em = dataSourceConfig.eastmoney;
+  const { contracts: needed, brokerNames, requiredContracts } = dataSourceConfig.futures;
   const holdings: Record<string, { long: number; short: number }> = {};
   for (const code of needed) {
     const symbol = contracts[code];
     if (!symbol) continue;
     const filter = `(SECURITY_CODE="${symbol}")(TRADE_DATE='${tradeDate}')(TYPE="0")`;
-    const url = `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_FUTU_DAILYPOSITION&columns=ALL&filter=${encodeURIComponent(filter)}&pageNumber=1&pageSize=20&source=WEB&client=WEB`;
+    const url = em.futuresDailyPositionUrl(filter);
     try {
-      const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0", Referer: "https://data.eastmoney.com/" } });
+      const res = await fetch(url, { headers: { "User-Agent": em.userAgent, Referer: em.referer } });
       const json = (await res.json()) as any;
       const rows = json?.result?.data || json?.data || [];
-      const citic = rows.find((r: any) => String(r.MEMBER_NAME_ABBR || "").includes("中信期货") || String(r.ORG_NAME_ABBR_NEW || "").includes("中信期货"));
+      const citic = rows.find((r: any) => brokerNames.some((name) => String(r.MEMBER_NAME_ABBR || "").includes(name) || String(r.ORG_NAME_ABBR_NEW || "").includes(name)));
       if (citic) {
         holdings[code] = {
           long: Number(citic.LONG_POSITION) || 0,
@@ -948,7 +940,7 @@ async function fetchEastmoneyCITICHoldings(tradeDate: string): Promise<FuturesDa
       console.error(`[CITIC futures] 东财 ${code} 失败:`, e.message);
     }
   }
-  if (Object.keys(holdings).length < 4) return null;
+  if (Object.keys(holdings).length < requiredContracts) return null;
   return {
     date: tradeDate,
     ifLong: holdings.IF.long, ifShort: holdings.IF.short,
@@ -959,7 +951,7 @@ async function fetchEastmoneyCITICHoldings(tradeDate: string): Promise<FuturesDa
 }
 
 async function fetchTushareCITICHoldings(tradeDate: string): Promise<FuturesData | null> {
-  const symbols = ["IF", "IC", "IM", "IH"];
+  const { contracts: symbols, brokerNames, requiredContracts } = dataSourceConfig.futures;
   const holdings: Record<string, { long: number; short: number }> = {};
   for (const prefix of symbols) {
     try {
@@ -970,7 +962,7 @@ async function fetchTushareCITICHoldings(tradeDate: string): Promise<FuturesData
       const j = await callTushare("fut_holding", { trade_date: tradeDate, symbol, exchange: "CFFEX" },
         "trade_date,symbol,broker,long_hld,short_hld");
       const rows = j.data?.items || [];
-      const citic = rows.find((row: any[]) => String(row[2]).includes("中信期货"));
+      const citic = rows.find((row: any[]) => brokerNames.some((name) => String(row[2]).includes(name)));
       if (citic) {
         holdings[prefix] = { long: Number(citic[3]) || 0, short: Number(citic[4]) || 0 };
       }
@@ -978,7 +970,7 @@ async function fetchTushareCITICHoldings(tradeDate: string): Promise<FuturesData
       console.error(`[CITIC futures] Tushare ${prefix} 失败:`, e.message);
     }
   }
-  if (Object.keys(holdings).length < 4) return null;
+  if (Object.keys(holdings).length < requiredContracts) return null;
   return {
     date: tradeDate,
     ifLong: holdings.IF.long, ifShort: holdings.IF.short,
@@ -1227,11 +1219,12 @@ export const stockRouter = createRouter({
           if (t.endsWith(".BJ")) return `bj${code}`;
           return `sz${code}`;
         }).join(",");
-        const url = `http://qt.gtimg.cn/q=${codes}`;
+        const tencent = dataSourceConfig.tencent;
+        const url = tencent.realtimeUrl(codes);
         const resp = await fetch(url, {
           headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            Referer: "http://qt.gtimg.cn/",
+            "User-Agent": tencent.userAgent,
+            Referer: tencent.referer,
           },
         });
         const buf = await resp.arrayBuffer();

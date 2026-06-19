@@ -4,8 +4,9 @@
  */
 
 import type { FundamentalData } from "./analyzers/fundamental";
+import { getDataSourceConfig } from "./config/data-source-config";
 
-const TUSHARE_API_URL = "https://api.tushare.pro";
+const { baseUrl: TUSHARE_API_URL, timeoutMs: TUSHARE_TIMEOUT_MS } = getDataSourceConfig().tushare;
 
 interface TushareResponse {
   code: number;
@@ -25,7 +26,7 @@ export async function callTushare(
   if (fields) body.fields = fields;
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 5000);
+  const timer = setTimeout(() => ctrl.abort(), TUSHARE_TIMEOUT_MS);
   const res = await fetch(TUSHARE_API_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
