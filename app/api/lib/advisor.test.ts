@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { aiAdviceSchema } from "./advisor";
+import { aiAdviceSchema, validateAdviceConsistency, type AIAdvice } from "./advisor";
 
 function validAdvice() {
   return {
@@ -55,5 +55,64 @@ describe("aiAdviceSchema validation", () => {
     const data = { ...validAdvice(), actions: [] };
     const result = aiAdviceSchema.safeParse(data);
     expect(result.success).toBe(false);
+  });
+});
+
+function makeAdvice(partial: Partial<AIAdvice>): AIAdvice {
+  return {
+    summary: "测试建议",
+    actions: [
+      {
+        type: "buy",
+        label: "测试买入",
+        reasoning: "测试",
+        timeFrame: "short",
+      },
+    ],
+    confidence: 70,
+    riskLevel: "medium",
+    dataEvidence: ["测试"],
+    ...partial,
+  } as AIAdvice;
+}
+
+describe("validateAdviceConsistency", () => {
+  it("downgrades buy advice with all-bearish evidence", () => {
+    const advice = makeAdvice({
+      actions: [{ type: "buy", label: "加仓", reasoning: "看好", timeFrame: "short" }],
+      dataEvidence: ["MACD 死叉", "价格破位下跌", "缩量回调"],
+    });
+    const result = validateAdviceConsistency(advice, { ticker: "000001.SZ" }, "stock");
+    expect(result.actions[0].type).toBe("wait");
+    expect(result.confidence).toBeLessThanOrEqual(30);
+    expect(result.dataEvidence.some((e) => e.includes("一致性校验"))).toBe(true);
+  });
+
+  it("downgrades sell advice with all-bullish evidence", () => {
+    const advice = makeAdvice({
+      actions: [{ type: "sell", label: "清仓", reasoning: "看空", timeFrame: "short" }],
+      dataEvidence: ["放量突破", "金叉", "强势上涨"],
+    });
+    const result = validateAdviceConsistency(advice, { ticker: "000001.SZ" }, "stock");
+    expect(result.actions[0].type).toBe("wait");
+    expect(result.dataEvidence.some((e) => e.includes("一致性校验"))).toBe(true);
+  });
+
+  it("keeps consistent buy advice with bullish evidence", () => {
+    const advice = makeAdvice({
+      actions: [{ type: "buy", label: "加仓", reasoning: "看好", timeFrame: "short" }],
+      dataEvidence: ["放量突破", "金叉", "强势上涨"],
+    });
+    const result = validateAdviceConsistency(advice, { ticker: "000001.SZ" }, "stock");
+    expect(result.actions[0].type).toBe("buy");
+  });
+
+  it("keeps advice when evidence is mixed", () => {
+    const advice = makeAdvice({
+      actions: [{ type: "buy", label: "加仓", reasoning: "看好", timeFrame: "short" }],
+      dataEvidence: ["放量突破", "MACD 死叉"],
+    });
+    const result = validateAdviceConsistency(advice, { ticker: "000001.SZ" }, "stock");
+    expect(result.actions[0].type).toBe("buy");
   });
 });

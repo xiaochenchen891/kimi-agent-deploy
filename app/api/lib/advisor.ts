@@ -32,6 +32,103 @@ interface ChatCompletionResponse {
 
 export type PromptType = "stock" | "portfolio" | "interpretation" | "futures";
 
+const BULLISH_KEYWORDS = [
+  "上涨", "涨", "上升", "增长", "强势", "突破", "放量", "金叉", "底背离", "偏多",
+  "净流入", "增加", "超卖", "反弹", "回升", "走强", "多头排列", "买入信号", "看多",
+];
+
+const BEARISH_KEYWORDS = [
+  "下跌", "跌", "下降", "减少", "弱势", "破位", "缩量", "死叉", "顶背离", "偏空",
+  "净流出", "降低", "超买", "回调", "走弱", "空头排列", "卖出信号", "看空",
+];
+
+function scoreEvidence(evidence: string[]) {
+  let bullish = 0;
+  let bearish = 0;
+  for (const text of evidence) {
+    const lower = text.toLowerCase();
+    const hasBullish = BULLISH_KEYWORDS.some((k) => lower.includes(k));
+    const hasBearish = BEARISH_KEYWORDS.some((k) => lower.includes(k));
+    if (hasBullish) bullish++;
+    if (hasBearish) bearish++;
+  }
+  return { bullish, bearish, total: evidence.length };
+}
+
+/**
+ * 校验 LLM 建议是否与 dataEvidence 方向一致。
+ * 如果 dataEvidence 整体偏空但建议买入（或整体偏多但建议卖出/减仓），
+ * 则降级为 wait，避免 AI 给出与数据矛盾的操作。
+ */
+export function validateAdviceConsistency(
+  advice: AIAdvice,
+  input: Record<string, unknown>,
+  promptType: PromptType = "stock"
+): AIAdvice {
+  if (!advice.actions || advice.actions.length === 0) return advice;
+
+  const primaryAction = advice.actions[0].type;
+  const { bullish, bearish, total } = scoreEvidence(advice.dataEvidence);
+  if (total === 0) return advice;
+
+  // “整体偏空”：至少 2 条证据含空头关键词且没有任何多头关键词
+  const stronglyBearish = bearish >= 2 && bullish === 0;
+  // “整体偏多”：至少 2 条证据含多头关键词且没有任何空头关键词
+  const stronglyBullish = bullish >= 2 && bearish === 0;
+
+  const ticker = typeof input.ticker === "string" ? input.ticker : undefined;
+
+  if (primaryAction === "buy" && stronglyBearish) {
+    console.warn(
+      `[advisor] consistency downgrade: promptType=${promptType} ticker=${ticker ?? ""} originalAction=${primaryAction} evidenceBearish=${bearish} evidenceBullish=${bullish}`
+    );
+    const original = advice.actions[0];
+    return {
+      ...advice,
+      actions: [
+        {
+          type: "wait",
+          label: "AI 原始建议与数据冲突，已降级为观望",
+          reasoning: `原建议“${original.label}”与数据依据方向冲突（${original.reasoning}）。已按一致性校验规则降级为观望。`,
+          trigger: "等待 dataEvidence 与操作建议方向一致后再操作",
+          timeFrame: original.timeFrame,
+        },
+      ],
+      confidence: Math.min(advice.confidence, 30),
+      dataEvidence: [
+        ...advice.dataEvidence,
+        "一致性校验：dataEvidence 整体偏空，但原建议为买入，已降级为观望",
+      ],
+    };
+  }
+
+  if ((primaryAction === "sell" || primaryAction === "reduce") && stronglyBullish) {
+    console.warn(
+      `[advisor] consistency downgrade: promptType=${promptType} ticker=${ticker ?? ""} originalAction=${primaryAction} evidenceBearish=${bearish} evidenceBullish=${bullish}`
+    );
+    const original = advice.actions[0];
+    return {
+      ...advice,
+      actions: [
+        {
+          type: "wait",
+          label: "AI 原始建议与数据冲突，已降级为观望",
+          reasoning: `原建议“${original.label}”与数据依据方向冲突（${original.reasoning}）。已按一致性校验规则降级为观望。`,
+          trigger: "等待 dataEvidence 与操作建议方向一致后再操作",
+          timeFrame: original.timeFrame,
+        },
+      ],
+      confidence: Math.min(advice.confidence, 30),
+      dataEvidence: [
+        ...advice.dataEvidence,
+        "一致性校验：dataEvidence 整体偏多，但原建议为卖出/减仓，已降级为观望",
+      ],
+    };
+  }
+
+  return advice;
+}
+
 function baseOutputSchema(): string {
   return `{
   "summary": "综合判断的一句话总结",
@@ -192,7 +289,7 @@ export async function generateAdvice(
         return null;
       }
 
-      return validation.data;
+      return validateAdviceConsistency(validation.data, data, promptType);
     } catch (err: any) {
       lastError = err.message || String(err);
       console.warn(`[advisor] failed (attempt ${attempt}):`, lastError);

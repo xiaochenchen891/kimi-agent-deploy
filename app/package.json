@@ -13,6 +13,7 @@
     "format": "prettier --write .",
     "test": "vitest run --exclude 'src/e2e/**'",
     "test:e2e": "vitest run src/e2e/ai-e2e.test.ts --testTimeout 15000",
+    "integrity:check": "node scripts/data-integrity-check.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push"

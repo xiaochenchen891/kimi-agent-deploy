@@ -18,7 +18,7 @@ interface TrendResearchPanelProps {
   currentPositionPct?: number;
   onInterpret?: () => void;
   isLoadingInterpretation?: boolean;
-  interpretation?: { summary: string; dataEvidence: string[] } | null;
+  interpretation?: { summary: string; dataEvidence: string[]; unavailable?: boolean } | null;
 }
 
 function scoreColor(score: number): string {

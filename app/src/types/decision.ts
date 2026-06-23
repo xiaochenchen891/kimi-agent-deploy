@@ -93,7 +93,7 @@ export interface SignalArbitration {
 export interface TechnicalDimensionScore {
   name: string;
   weight: number;
-  score: number;
+  score: number | null;
   evidence: string;
 }
 
@@ -132,6 +132,11 @@ export interface DecisionOutput {
   entryZone?: string;
   /** 技术面得分拆解：展示每个维度的真实得分与权重 */
   technicalBreakdown: TechnicalBreakdown;
+  /** 技术面数据可用性说明：哪些维度因数据不足未参与计算 */
+  dataIntegrity?: {
+    unavailable: string[];
+    reasons: string[];
+  };
   levels: {
     addPrice: number;
     reducePrice: number;

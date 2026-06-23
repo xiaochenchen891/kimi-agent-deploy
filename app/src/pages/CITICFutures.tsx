@@ -4,8 +4,150 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { trpc } from "@/providers/trpc";
-import { TrendingUp, TrendingDown, ArrowLeft, Save, Activity, BarChart3, Target, Info, RefreshCw, AlertTriangle } from "lucide-react";
+import { TrendingUp, TrendingDown, ArrowLeft, Save, Activity, BarChart3, Target, Info, RefreshCw, AlertTriangle, Gauge } from "lucide-react";
 import { citicFuturesPanelConfig, getCiticSignalClasses, getCiticAiActionClasses } from "@/lib/config/ui-panels-config";
+
+// ═══════════════════════════════════════════════════════════
+//  Market Composite Types & Helpers
+// ═══════════════════════════════════════════════════════════
+
+interface CompositeDimension {
+  name: string;
+  label: string;
+  value: number;
+  unit: string;
+  score: number;
+  weight: number;
+  status: "ok" | "error";
+  evidence: string;
+}
+
+interface CompositeResult {
+  date: string;
+  compositeScore: number;
+  signal: "strong_bull" | "bull" | "neutral" | "bear" | "strong_bear";
+  signalLabel: string;
+  mainForce: "inflow" | "outflow" | "neutral";
+  mainForceLabel: string;
+  changeFromPrev: number | null;
+  dimensions: CompositeDimension[];
+  sourceStatus: Record<string, "ok" | "error">;
+}
+
+function getCompositeColorClasses(signal: CompositeResult["signal"]) {
+  switch (signal) {
+    case "strong_bull":
+      return { text: "text-red-700", bg: "bg-red-50", border: "border-red-300", bar: "bg-red-600" };
+    case "bull":
+      return { text: "text-red-600", bg: "bg-red-50", border: "border-red-200", bar: "bg-red-500" };
+    case "bear":
+      return { text: "text-emerald-600", bg: "bg-emerald-50", border: "border-emerald-200", bar: "bg-emerald-500" };
+    case "strong_bear":
+      return { text: "text-emerald-700", bg: "bg-emerald-50", border: "border-emerald-300", bar: "bg-emerald-600" };
+    default:
+      return { text: "text-gray-600", bg: "bg-gray-50", border: "border-gray-200", bar: "bg-gray-500" };
+  }
+}
+
+function formatCompositeValue(d: CompositeDimension): string {
+  if (d.unit === "ratio") return d.value.toFixed(2);
+  if (d.unit === "%") return `${d.value > 0 ? "+" : ""}${d.value.toFixed(2)}%`;
+  if (d.unit === "手") return `${(d.value / 10000).toFixed(1)}万`;
+  if (d.unit === "百万元") return `${(d.value / 10000).toFixed(1)}亿`;
+  if (d.unit === "元") return `${(d.value / 1e8).toFixed(0)}亿`;
+  return String(d.value);
+}
+
+function CompositePanel({ data }: { data: CompositeResult }) {
+  const classes = getCompositeColorClasses(data.signal);
+  const change = data.changeFromPrev ?? 0;
+  const changeUp = change > 0;
+  const scorePct = Math.min(100, Math.max(0, (data.compositeScore + 100) / 2));
+
+  return (
+    <Card className={`border-2 ${classes.border} overflow-hidden`}>
+      <div className={`${classes.bg} p-4`}>
+        <div className="flex items-center gap-3 mb-3">
+          <Gauge className={`w-6 h-6 ${classes.text}`} />
+          <div>
+            <div className="text-sm font-bold text-gray-700">大盘研判综合信号</div>
+            <div className="text-xs text-muted-foreground">数据日期: {data.date}</div>
+          </div>
+        </div>
+
+        <div className="flex flex-col md:flex-row md:items-center gap-4">
+          <div className="flex-1">
+            <div className={`text-4xl font-black ${classes.text}`}>{data.compositeScore}</div>
+            <div className="text-sm font-bold mt-0.5">{data.signalLabel}</div>
+            <div className="text-xs text-muted-foreground">综合得分（-100 ~ +100）</div>
+          </div>
+
+          <div className="flex-1 space-y-2">
+            <div className="h-3 bg-gray-200 rounded-full overflow-hidden">
+              <div
+                className={`h-full ${classes.bar} transition-all`}
+                style={{ width: `${scorePct}%` }}
+              />
+            </div>
+            <div className="flex justify-between text-xs text-muted-foreground">
+              <span>空头</span>
+              <span>中性</span>
+              <span>多头</span>
+            </div>
+          </div>
+
+          <div className="flex-shrink-0 min-w-[140px]">
+            <div className="text-sm font-bold text-gray-700">主力动向</div>
+            <div className={`text-lg font-bold ${classes.text}`}>{data.mainForceLabel}</div>
+            {data.changeFromPrev !== null && (
+              <div className={`text-xs font-bold ${changeUp ? "text-red-500" : "text-emerald-500"}`}>
+                {changeUp ? "↑" : "↓"} 较昨日 {Math.abs(change)} 分
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <CardContent className="p-4">
+        <div className="text-sm font-bold mb-3">五维拆解</div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {data.dimensions.map((d) => (
+            <div
+              key={d.name}
+              className={`p-3 rounded-lg border ${d.status === "error" ? "bg-gray-50 border-gray-200" : d.score > 0 ? "bg-red-50/50 border-red-100" : d.score < 0 ? "bg-emerald-50/50 border-emerald-100" : "bg-gray-50 border-gray-100"}`}
+            >
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-xs font-bold text-gray-700">{d.label}</span>
+                <Badge variant="outline" className="text-[10px]">
+                  {d.status === "error" ? "异常" : `权重 ${Math.round(d.weight * 100)}%`}
+                </Badge>
+              </div>
+              <div className="text-sm font-bold">
+                {d.status === "error" ? "—" : formatCompositeValue(d)}
+              </div>
+              <div className={`text-xs font-bold ${d.score > 0 ? "text-red-600" : d.score < 0 ? "text-emerald-600" : "text-gray-500"}`}>
+                得分 {d.score > 0 ? "+" : ""}{d.score}
+              </div>
+              <div className="text-[10px] text-muted-foreground mt-1 leading-tight">{d.evidence}</div>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          {Object.entries(data.sourceStatus).map(([name, status]) => (
+            <Badge
+              key={name}
+              variant="outline"
+              className={`text-[10px] ${status === "ok" ? "border-green-300 text-green-700" : "border-red-300 text-red-700"}`}
+            >
+              {name}: {status === "ok" ? "正常" : "异常"}
+            </Badge>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
 
 // ═══════════════════════════════════════════════════════════
 //  Signal Light Component — 多空信号灯
@@ -268,6 +410,10 @@ export default function CITICFutures() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState("");
 
+  const compositeQuery = trpc.marketComposite.getComposite.useQuery(undefined, {
+    staleTime: 5 * 60 * 1000,
+  });
+
   const citicQuery = trpc.stock.getCITICFutures.useQuery(
     { tradeDate: dataDate || undefined },
     { enabled: dataDate !== "" }
@@ -294,7 +440,8 @@ export default function CITICFutures() {
     setRefreshError("");
     const today = targetDate || getLastTradeDateLocal();
     setDataDate(today);
-  }, []);
+    void compositeQuery.refetch();
+  }, [compositeQuery]);
 
   // 首次加载：尝试获取最新数据（不显示假数据）
   useEffect(() => {
@@ -427,7 +574,7 @@ export default function CITICFutures() {
           <div className="flex items-center gap-3">
             <Link to="/" className="text-white hover:text-gray-300"><ArrowLeft className="w-5 h-5" /></Link>
             <BarChart3 className="w-5 h-5 text-amber-400" />
-            <h1 className="text-base font-bold">中信期货·股指期货多空跟踪</h1>
+            <h1 className="text-base font-bold">大盘研判</h1>
           </div>
           <div className="flex items-center gap-2">
             <Badge variant="outline" className="text-white border-white/30">数据日期: {displayDate}</Badge>
@@ -448,11 +595,25 @@ export default function CITICFutures() {
           </div>
         )}
 
+        {/* ═══════ MARKET COMPOSITE ═══════ */}
+        {compositeQuery.isFetching && (
+          <div className="rounded-lg border-2 border-blue-100 bg-blue-50 p-4 flex items-center gap-2 text-sm text-blue-700">
+            <RefreshCw className="w-4 h-4 animate-spin" /> 正在计算大盘研判综合信号…
+          </div>
+        )}
+        {compositeQuery.error && (
+          <div className="rounded-lg border-2 border-amber-300 bg-amber-50 p-3 flex items-center gap-2">
+            <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0" />
+            <span className="text-sm text-amber-700">大盘研判综合信号加载失败，将仅展示中信期指原始数据</span>
+          </div>
+        )}
+        {compositeQuery.data && <CompositePanel data={compositeQuery.data} />}
+
         {/* ═══════ NO DATA ═══════ */}
         {!hasData && !refreshing && !citicQuery.isFetching && (
           <div className="rounded-lg border-2 border-amber-300 bg-amber-50 p-6 text-center">
             <Info className="w-8 h-8 text-amber-600 mx-auto mb-2" />
-            <div className="text-sm font-bold text-amber-700">暂无中信期货持仓数据</div>
+            <div className="text-sm font-bold text-amber-700">暂无中信期货持仓数据（大盘研判维度之一）</div>
             <div className="text-xs text-amber-600 mt-1">点击右上角"刷新数据"获取最新数据</div>
           </div>
         )}

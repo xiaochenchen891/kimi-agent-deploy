@@ -112,7 +112,7 @@ function buildEvidenceConclusion(decision: DecisionOutput, currentPositionPct?: 
 interface DecisionPanelProps {
   decision: DecisionOutput;
   currentPositionPct?: number;
-  interpretation?: { summary: string; dataEvidence: string[] } | null;
+  interpretation?: { summary: string; dataEvidence: string[]; unavailable?: boolean } | null;
   isLoadingInterpretation?: boolean;
   onInterpret?: () => void;
 }
@@ -260,10 +260,16 @@ export function DecisionPanel({ decision, currentPositionPct, interpretation, is
               {isLoadingInterpretation ? "AI 解读生成中..." : "生成 AI 自然语言解读"}
             </button>
             {interpretation && (
-              <div className="mt-2 text-xs text-indigo-900 bg-indigo-50 rounded p-2">
+              <div className={`mt-2 text-xs rounded p-2 ${interpretation.unavailable ? "text-amber-900 bg-amber-50 border border-amber-200" : "text-indigo-900 bg-indigo-50"}`}>
+                {interpretation.unavailable && (
+                  <div className="flex items-center gap-1 font-bold text-amber-700 mb-1">
+                    <AlertTriangle className="w-3 h-3" />
+                    AI 解读不可用
+                  </div>
+                )}
                 <div className="font-medium">{interpretation.summary}</div>
                 {interpretation.dataEvidence.length > 0 && (
-                  <div className="mt-1 text-indigo-700">
+                  <div className={`mt-1 ${interpretation.unavailable ? "text-amber-700" : "text-indigo-700"}`}>
                     {interpretation.dataEvidence.join("；")}
                   </div>
                 )}
@@ -349,12 +355,12 @@ function DecisionEvidenceCollapsible({
                 <div key={i} className="text-xs">
                   <div className="flex items-center justify-between">
                     <span className="text-slate-600">{d.name}（{Math.round(d.weight * 100)}%）</span>
-                    <span className="font-bold text-slate-700">{d.score}</span>
+                    <span className="font-bold text-slate-700">{d.score === null ? "N/A" : d.score}</span>
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden mt-0.5">
                     <div
-                      className={`h-full ${getScoreBgClass(d.score)}`}
-                      style={{ width: `${d.score}%` }}
+                      className={`h-full ${d.score === null ? "bg-slate-300" : getScoreBgClass(d.score)}`}
+                      style={{ width: `${d.score === null ? 0 : d.score}%` }}
                     />
                   </div>
                   {d.evidence && <div className="text-[10px] text-slate-500 mt-0.5">{d.evidence}</div>}
@@ -366,13 +372,18 @@ function DecisionEvidenceCollapsible({
                   {decision.technicalBreakdown.total}
                 </span>
               </div>
+              {decision.dataIntegrity && decision.dataIntegrity.unavailable.length > 0 && (
+                <div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-100 rounded p-1.5 mt-1.5">
+                  以下维度数据未获取，未参与综合分：{decision.dataIntegrity.unavailable.join("、")}
+                </div>
+              )}
             </div>
           )}
 
           {/* 关键信号摘要 */}
           <div className="space-y-1.5">
             <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">关键信号</div>
-            {warningDimension && warningDimension.evidence && warningDimension.score < 50 && (
+            {warningDimension && warningDimension.evidence && warningDimension.score !== null && warningDimension.score < 50 && (
               <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-100 rounded p-1.5">
                 技术预警：{warningDimension.evidence}
               </div>

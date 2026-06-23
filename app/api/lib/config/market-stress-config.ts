@@ -18,6 +18,8 @@ export interface MarketStressRule {
   limitUpGt?: number;
   /** 上涨/下跌家数比阈值：upCount / downCount < threshold */
   upDownRatioLt?: number;
+  /** 大盘研判综合得分阈值：compositeScore <= threshold */
+  compositeScoreLe?: number;
 }
 
 export interface MarketStressConfig {
@@ -34,6 +36,11 @@ export const DEFAULT_MARKET_STRESS_CONFIG: MarketStressConfig = {
   rules: [
     {
       level: "extreme",
+      compositeScoreLe: -60,
+      reason: reason("大盘研判综合得分 {value}，处于极端弱势"),
+    },
+    {
+      level: "extreme",
       marketScoreLe: 10,
       reason: reason("市场综合分数 {value}，处于极端状态"),
     },
@@ -46,6 +53,11 @@ export const DEFAULT_MARKET_STRESS_CONFIG: MarketStressConfig = {
       level: "extreme",
       upDownRatioLt: 0.3,
       reason: reason("上涨/下跌家数比 {value}，市场普跌"),
+    },
+    {
+      level: "elevated",
+      compositeScoreLe: -30,
+      reason: reason("大盘研判综合得分 {value}，市场情绪承压"),
     },
     {
       level: "elevated",

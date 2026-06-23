@@ -485,6 +485,7 @@ export function makeDecision(input: DecisionInput): DecisionOutput {
     trigger,
     dataAt: new Date().toISOString(),
     technicalBreakdown: technical.breakdown,
+    dataIntegrity: technical.dataIntegrity,
     factors,
     conflictWarning,
     riskCheck,

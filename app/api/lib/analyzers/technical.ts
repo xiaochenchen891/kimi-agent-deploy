@@ -23,28 +23,28 @@ export interface TechnicalInput {
   close: number;             // 最新收盘价（仅用于关键价位）
   ticker?: string;           // 股票代码，用于按板块动态调整关键价位百分比
   sector?: string;           // 板块，用于识别银行等低波动板块
-  rsi: number;
-  macd: number;
-  macdDea?: number;
-  macdHist?: number;
-  macdCross?: "golden" | "dead" | "none";
-  kdjK?: number;
-  kdjD?: number;
-  kdjJ?: number;
-  kdjCross?: "golden" | "dead" | "none";
-  obv?: number;
-  obvMa5?: number;
-  pdi?: number;
-  mdi?: number;
-  adx?: number;
-  ma5: number;
-  ma10: number;
-  ma20: number;
-  volRatio: number;
-  ret1d: number;
-  ret5d: number;
-  bbPos: number;
-  bias5: number;
+  rsi: number | null;
+  macd: number | null;
+  macdDea?: number | null;
+  macdHist?: number | null;
+  macdCross?: "golden" | "dead" | "none" | null;
+  kdjK?: number | null;
+  kdjD?: number | null;
+  kdjJ?: number | null;
+  kdjCross?: "golden" | "dead" | "none" | null;
+  obv?: number | null;
+  obvMa5?: number | null;
+  pdi?: number | null;
+  mdi?: number | null;
+  adx?: number | null;
+  ma5: number | null;
+  ma10: number | null;
+  ma20: number | null;
+  volRatio: number | null;
+  ret1d: number | null;
+  ret5d: number | null;
+  bbPos: number | null;
+  bias5: number | null;
   warnings?: WarningItem[];
   /** 趋势研究技术面评分（0-100），传入后会按权重融合到技术面得分 */
   trendResearchTechScore?: number;
@@ -66,13 +66,17 @@ export interface PriceLevels {
 }
 
 export interface TechnicalAnalysis {
-  score: number;        // 0-100，越高越偏多
+  score: number;        // 0-100，越高越偏多；基于可用维度加权，dataIntegrity 标记缺失维度
   trend: "up" | "down" | "sideways";
   levels: PriceLevels;
   evidence: string[];
   breakdown: {
     total: number;
-    dimensions: { name: string; weight: number; score: number; evidence: string }[];
+    dimensions: { name: string; weight: number; score: number | null; evidence: string }[];
+  };
+  dataIntegrity: {
+    unavailable: string[];
+    reasons: string[];
   };
 }
 
@@ -83,21 +87,24 @@ function clamp(n: number, min: number, max: number): number {
 }
 
 interface DimensionResult {
-  score: number;
+  score: number | null;
   evidence: string;
 }
 
 function scoreTrend(
-  ma5: number,
-  ma10: number,
-  ma20: number,
-  adx: number | undefined,
-  pdi: number | undefined,
-  mdi: number | undefined,
+  ma5: number | null,
+  ma10: number | null,
+  ma20: number | null,
+  adx: number | undefined | null,
+  pdi: number | undefined | null,
+  mdi: number | undefined | null,
   cfg: TechnicalThresholds,
   scoring: TechnicalScoringConfig,
 ): DimensionResult {
-  let score = 50;
+  if (ma5 === null || ma10 === null || ma20 === null) {
+    return { score: null, evidence: "均线数据不足" };
+  }
+  let score = 50; // baseline-neutral: 数据可用性已在上方检查，50 为趋势维度中性基准
   const reasons: string[] = [];
 
   if (ma5 > ma10 && ma10 > ma20) {
@@ -111,7 +118,7 @@ function scoreTrend(
     reasons.push("均线缠绕");
   }
 
-  if (adx !== undefined && adx > cfg.adx.trendStrong && pdi !== undefined && mdi !== undefined) {
+  if (adx !== undefined && adx !== null && adx > cfg.adx.trendStrong && pdi !== undefined && pdi !== null && mdi !== undefined && mdi !== null) {
     if (pdi > mdi) {
       score += scoring.trend.adxBoost;
       reasons.push(`ADX=${adx.toFixed(1)} 上升趋势强劲`);
@@ -126,17 +133,20 @@ function scoreTrend(
 }
 
 function scoreMomentum(
-  macd: number,
-  macdDea: number | undefined,
-  macdCross: "golden" | "dead" | "none" | undefined,
-  kdjK: number | undefined,
-  kdjD: number | undefined,
-  kdjJ: number | undefined,
-  kdjCross: "golden" | "dead" | "none" | undefined,
+  macd: number | null,
+  macdDea: number | undefined | null,
+  macdCross: "golden" | "dead" | "none" | undefined | null,
+  kdjK: number | undefined | null,
+  kdjD: number | undefined | null,
+  kdjJ: number | undefined | null,
+  kdjCross: "golden" | "dead" | "none" | undefined | null,
   cfg: TechnicalThresholds,
   scoring: TechnicalScoringConfig,
 ): DimensionResult {
-  let score = 50;
+  if (macd === null) {
+    return { score: null, evidence: "MACD数据不足" };
+  }
+  let score = 50; // baseline-neutral: 数据可用性已在上方检查，50 为动量维度中性基准
   const reasons: string[] = [];
 
   // MACD 柱
@@ -158,7 +168,7 @@ function scoreMomentum(
   }
 
   // DIF-DEA 收敛：上涨动能减弱
-  if (scoring.momentum.difDeaConvergence.enabled && macdDea !== undefined && macdDea !== 0) {
+  if (scoring.momentum.difDeaConvergence.enabled && macdDea !== undefined && macdDea !== null && macdDea !== 0) {
     const distance = ((macd - macdDea) / Math.abs(macdDea)) * 100;
     if (macd > cfg.macd.neutralThreshold && distance > 0 && distance < scoring.momentum.difDeaConvergence.maxDistancePct) {
       score += scoring.momentum.difDeaConvergence.delta;
@@ -175,7 +185,7 @@ function scoreMomentum(
     reasons.push(`KDJ死叉(K=${kdjK?.toFixed(1)},D=${kdjD?.toFixed(1)})`);
   }
 
-  if (kdjJ !== undefined) {
+  if (kdjJ !== undefined && kdjJ !== null) {
     if (kdjJ > cfg.kdj.overbought) {
       score += scoring.momentum.kdjJ.overboughtDelta;
       reasons.push(`KDJ-J=${kdjJ.toFixed(1)}超买`);
@@ -190,13 +200,16 @@ function scoreMomentum(
 }
 
 function scoreOverboughtOversold(
-  rsi: number,
-  bias5: number,
-  bbPos: number,
+  rsi: number | null,
+  bias5: number | null,
+  bbPos: number | null,
   cfg: TechnicalThresholds,
   scoring: TechnicalScoringConfig,
 ): DimensionResult {
-  let score = 50;
+  if (rsi === null || bias5 === null || bbPos === null) {
+    return { score: null, evidence: "超买超卖数据不足" };
+  }
+  let score = 50; // baseline-neutral: 数据可用性已在上方检查，50 为超买超卖维度中性基准
   const reasons: string[] = [];
 
   // RSI：分段打分，避免非线性跳跃
@@ -237,15 +250,18 @@ function scoreOverboughtOversold(
 }
 
 function scoreVolumePrice(
-  ret1d: number,
-  ret5d: number,
-  volRatio: number,
-  obv: number | undefined,
-  obvMa5: number | undefined,
+  ret1d: number | null,
+  ret5d: number | null,
+  volRatio: number | null,
+  obv: number | undefined | null,
+  obvMa5: number | undefined | null,
   cfg: TechnicalThresholds,
   scoring: TechnicalScoringConfig,
 ): DimensionResult {
-  let score = 50;
+  if (ret1d === null || ret5d === null || volRatio === null) {
+    return { score: null, evidence: "量价数据不足" };
+  }
+  let score = 50; // baseline-neutral: 数据可用性已在上方检查，50 为量价维度中性基准
   const reasons: string[] = [];
 
   // 量比配合
@@ -264,7 +280,7 @@ function scoreVolumePrice(
   }
 
   // OBV
-  if (obv !== undefined && obvMa5 !== undefined) {
+  if (obv !== undefined && obv !== null && obvMa5 !== undefined && obvMa5 !== null) {
     if (ret1d > 0 && obv > obvMa5) {
       score += scoring.volumePrice.obv.bullish;
       reasons.push("OBV放量配合");
@@ -316,7 +332,7 @@ function scoreWarnings(warnings: WarningItem[], scoring: TechnicalScoringConfig)
     return { score: 50, evidence: "暂无非连涨类预警" };
   }
 
-  let score = 50;
+  let score = 50; // baseline-neutral: 无预警时中性基准，预警按方向加减分
   const reasons: string[] = [];
   for (const w of byType.values()) {
     const dir = warningDirection(w);
@@ -372,29 +388,48 @@ export function analyzeTechnical(input: TechnicalInput): TechnicalAnalysis {
   const trScore = input.trendResearchTechScore;
   const trWeight = Math.max(0, Math.min(1, input.trendResearchWeight ?? 0.30));
   const hasTrendResearch = trScore !== undefined && trWeight > 0;
-  const scale = hasTrendResearch ? 1 - trWeight : 1;
 
-  const score = Math.round(
-    trendResult.score * weights.trend * scale +
-      momentumResult.score * weights.momentum * scale +
-      ooResult.score * weights.overboughtOversold * scale +
-      vpResult.score * weights.volumePrice * scale +
-      warningResult.score * weights.warnings * scale +
-      (hasTrendResearch ? trScore * trWeight : 0),
-  );
+  const baseDimensions = [
+    { key: "trend", name: "趋势", weight: weights.trend, result: trendResult },
+    { key: "momentum", name: "动量", weight: weights.momentum, result: momentumResult },
+    { key: "overboughtOversold", name: "超买超卖", weight: weights.overboughtOversold, result: ooResult },
+    { key: "volumePrice", name: "量价", weight: weights.volumePrice, result: vpResult },
+    { key: "warnings", name: "技术预警", weight: weights.warnings, result: warningResult },
+  ];
+
+  const availableBaseDimensions = baseDimensions.filter((d) => d.result.score !== null);
+  const unavailableBaseDimensions = baseDimensions.filter((d) => d.result.score === null);
+  const unavailableReasons = unavailableBaseDimensions.map((d) => `${d.name}：${d.result.evidence}`);
+
+  const totalBaseWeight = availableBaseDimensions.reduce((sum, d) => sum + d.weight, 0);
+  const effectiveBaseWeight = hasTrendResearch ? Math.max(0, 1 - trWeight) : 1;
+  const scale = totalBaseWeight > 0 ? effectiveBaseWeight / totalBaseWeight : 0;
+
+  let score = 0;
+  if (availableBaseDimensions.length > 0) {
+    let weightedSum = 0;
+    for (const d of availableBaseDimensions) {
+      weightedSum += (d.result.score as number) * d.weight * scale;
+    }
+    if (hasTrendResearch) {
+      weightedSum += trScore * trWeight;
+    }
+    score = Math.round(weightedSum);
+  }
 
   // 趋势判断独立输出，用于展示和下游决策
   let trend: "up" | "down" | "sideways" = "sideways";
-  if (ma5 > ma10 && ma10 > ma20) trend = "up";
-  else if (ma5 < ma10 && ma10 < ma20) trend = "down";
+  if (ma5 !== null && ma10 !== null && ma20 !== null) {
+    if (ma5 > ma10 && ma10 > ma20) trend = "up";
+    else if (ma5 < ma10 && ma10 < ma20) trend = "down";
+  }
 
-  const dimensions = [
-    { name: "趋势", weight: weights.trend * scale, score: trendResult.score, evidence: trendResult.evidence },
-    { name: "动量", weight: weights.momentum * scale, score: momentumResult.score, evidence: momentumResult.evidence },
-    { name: "超买超卖", weight: weights.overboughtOversold * scale, score: ooResult.score, evidence: ooResult.evidence },
-    { name: "量价", weight: weights.volumePrice * scale, score: vpResult.score, evidence: vpResult.evidence },
-    { name: "技术预警", weight: weights.warnings * scale, score: warningResult.score, evidence: warningResult.evidence },
-  ];
+  const dimensions = baseDimensions.map((d) => ({
+    name: d.name,
+    weight: d.weight * scale,
+    score: d.result.score,
+    evidence: d.result.evidence,
+  }));
   if (hasTrendResearch) {
     dimensions.push({
       name: "趋势研究",
@@ -404,9 +439,10 @@ export function analyzeTechnical(input: TechnicalInput): TechnicalAnalysis {
     });
   }
 
-  const evidence = dimensions.map(
-    (d) => `${d.name}（${Math.round(d.weight * 100)}%）${d.score}分：${d.evidence}`,
-  );
+  const evidence = dimensions.map((d) => {
+    const scoreText = d.score === null ? "数据未获取" : `${d.score}分`;
+    return `${d.name}（${Math.round(d.weight * 100)}%）${scoreText}：${d.evidence}`;
+  });
   evidence.push(`技术面综合得分：${score}分`);
 
   const levels = calcKeyLevels(prices, volumes, close, ticker, sector);
@@ -419,6 +455,10 @@ export function analyzeTechnical(input: TechnicalInput): TechnicalAnalysis {
     breakdown: {
       total: score,
       dimensions,
+    },
+    dataIntegrity: {
+      unavailable: unavailableBaseDimensions.map((d) => d.name),
+      reasons: unavailableReasons,
     },
   };
 }

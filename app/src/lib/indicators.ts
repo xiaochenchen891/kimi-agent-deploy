@@ -18,8 +18,8 @@ export function calcEMA(prices: number[], n: number): number[] {
   return out;
 }
 
-export function calcRSI(prices: number[], period = getIndicatorPeriods().rsi): number {
-  if (prices.length < 2) return 50;
+export function calcRSI(prices: number[], period = getIndicatorPeriods().rsi): number | null {
+  if (prices.length < 2) return null;
   let gains = 0;
   let losses = 0;
   let count = 0;
@@ -29,7 +29,7 @@ export function calcRSI(prices: number[], period = getIndicatorPeriods().rsi): n
     else losses += -d;
     count++;
   }
-  if (count === 0) return 50;
+  if (count === 0) return null;
   const avgGain = gains / count;
   const avgLoss = losses / count;
   if (avgLoss === 0) return 100;
@@ -40,8 +40,8 @@ export function calcMACD(
   prices: number[],
   fast = getIndicatorPeriods().macd.fast,
   slow = getIndicatorPeriods().macd.slow,
-): number {
-  if (prices.length < slow) return 0;
+): number | null {
+  if (prices.length < slow) return null;
   const e12 = calcEMA(prices, fast);
   const e26 = calcEMA(prices, slow);
   return e12[e12.length - 1] - e26[e26.length - 1];
@@ -61,8 +61,8 @@ export function calcMACDFull(
   fast = getIndicatorPeriods().macd.fast,
   slow = getIndicatorPeriods().macd.slow,
   signal = getIndicatorPeriods().macd.signal,
-): MACDFull {
-  if (prices.length < slow) return { dif: 0, dea: 0, hist: 0 };
+): MACDFull | null {
+  if (prices.length < slow) return null;
   const e12 = calcEMA(prices, fast);
   const e26 = calcEMA(prices, slow);
   const dif = e12.map((v, i) => v - e26[i]);
@@ -117,9 +117,9 @@ export function calcKDJ(
   n = getIndicatorPeriods().kdj.n,
   m1 = getIndicatorPeriods().kdj.m1,
   m2 = getIndicatorPeriods().kdj.m2,
-): KDJResult {
+): KDJResult | null {
   if (closes.length < n || highs.length < n || lows.length < n) {
-    return { k: 50, d: 50, j: 50 };
+    return null;
   }
   let k = 50;
   let d = 50;
@@ -140,9 +140,9 @@ export interface OBVResult {
   obvMa10: number;
 }
 
-export function calcOBV(closes: number[], volumes: number[]): OBVResult {
+export function calcOBV(closes: number[], volumes: number[]): OBVResult | null {
   if (closes.length < 2 || volumes.length < 2) {
-    return { obv: 0, obvMa5: 0, obvMa10: 0 };
+    return null;
   }
   const obvSeries: number[] = [volumes[0]];
   for (let i = 1; i < closes.length; i++) {
@@ -164,9 +164,9 @@ export interface DMIResult {
   adxr: number;
 }
 
-export function calcDMI(highs: number[], lows: number[], closes: number[], n = getIndicatorPeriods().dmi): DMIResult {
+export function calcDMI(highs: number[], lows: number[], closes: number[], n = getIndicatorPeriods().dmi): DMIResult | null {
   if (highs.length < n + 1 || lows.length < n + 1 || closes.length < n + 1) {
-    return { pdi: 0, mdi: 0, adx: 0, adxr: 0 };
+    return null;
   }
   const tr: number[] = [];
   const plusDM: number[] = [];
@@ -235,19 +235,19 @@ export function detectKDJCross(kSeries: number[], dSeries: number[]): "golden" |
   return "none";
 }
 
-export function calcBBPos(prices: number[], cfg = getIndicatorPeriods().bollinger): number {
+export function calcBBPos(prices: number[], cfg = getIndicatorPeriods().bollinger): number | null {
   const window = prices.slice(-cfg.window);
-  if (window.length < 5) return 50;
+  if (window.length < 5) return null;
   const ma = window.reduce((a, b) => a + b, 0) / window.length;
   const std = Math.sqrt(window.reduce((s, x) => s + Math.pow(x - ma, 2), 0) / window.length);
   const upper = ma + cfg.stdMultiplier * std;
   const lower = ma - cfg.stdMultiplier * std;
-  if (upper === lower) return 50;
+  if (upper === lower) return null;
   return Math.max(0, Math.min(100, ((prices[prices.length - 1] - lower) / (upper - lower)) * 100));
 }
 
-export function calcVolRatio(volumes: number[], period = getIndicatorPeriods().volRatio): number {
-  if (volumes.length < 2) return 1;
+export function calcVolRatio(volumes: number[], period = getIndicatorPeriods().volRatio): number | null {
+  if (volumes.length < 2) return null;
   const today = volumes[volumes.length - 1];
   const avg5 = volumes.slice(-period - 1, -1).reduce((a, b) => a + b, 0) / Math.min(period, volumes.length - 1) || 1;
   return avg5 === 0 ? 1 : today / avg5;
@@ -268,8 +268,8 @@ export interface TrendDaysResult {
   days: number;
 }
 
-export function countTrendDays(prices: number[]): TrendDaysResult {
-  if (prices.length < 5) return { trend: "震荡", days: 0 };
+export function countTrendDays(prices: number[]): TrendDaysResult | null {
+  if (prices.length < 5) return null;
   const trends: Array<"多头" | "空头" | "震荡"> = [];
   for (let i = 4; i < prices.length; i++) {
     const ma5 = prices.slice(i - 4, i + 1).reduce((a, b) => a + b, 0) / 5;

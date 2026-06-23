@@ -13,6 +13,8 @@ export interface MarketStressInput {
   upCount?: number;
   downCount?: number;
   ret1d: number;
+  /** 大盘研判综合得分（-100 ~ +100），用于辅助识别极端行情 */
+  compositeScore?: number;
 }
 
 function formatReason(rule: MarketStressRule, value: number): string {
@@ -20,13 +22,22 @@ function formatReason(rule: MarketStressRule, value: number): string {
 }
 
 export function detectMarketStress(input: MarketStressInput): MarketStress {
-  const { marketScore, limitUpCount, limitDownCount, upCount = 0, downCount = 0, ret1d } = input;
+  const { marketScore, limitUpCount, limitDownCount, upCount = 0, downCount = 0, ret1d, compositeScore } = input;
   const config = getMarketStressConfig();
   const reasons: string[] = [];
   let triggeredRule: MarketStressRule | undefined;
 
   // Market-wide stress: check most severe first
   for (const rule of config.rules) {
+    if (
+      rule.compositeScoreLe !== undefined &&
+      compositeScore !== undefined &&
+      compositeScore <= rule.compositeScoreLe
+    ) {
+      reasons.push(formatReason(rule, compositeScore));
+      triggeredRule = rule;
+      break;
+    }
     if (rule.marketScoreLe !== undefined && marketScore !== null && marketScore <= rule.marketScoreLe) {
       reasons.push(formatReason(rule, marketScore));
       triggeredRule = rule;

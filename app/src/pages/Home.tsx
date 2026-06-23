@@ -133,6 +133,8 @@ function buildSingleDecisionInput(
         limitUpStats: ctx.marketSentiment.limitUpStats,
         ultraLimitUpList: ctx.marketSentiment.ultraLimitUpList,
         usStockConcepts: ctx.marketSentiment.usStockConcepts,
+        compositeScore: ctx.marketSentiment.compositeScore,
+        compositeSignal: ctx.marketSentiment.compositeSignal,
       }
     : undefined;
 
@@ -1035,7 +1037,7 @@ export default function Home() {
               <Wallet className="w-7 h-7 text-blue-500" />
               <h1 className="text-xl font-bold">中长线持仓仓位管理系统</h1>
               <Link to="/citic-futures" className="ml-2 px-3 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded text-xs font-bold flex items-center gap-1 transition">
-                <BarChart3 className="w-3 h-3" /> 中信期指
+                <BarChart3 className="w-3 h-3" /> 大盘研判
               </Link>
             </div>
             <div className="flex items-center gap-3">
@@ -1641,12 +1643,12 @@ export default function Home() {
                               <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">MACD.DIF </span><strong className={s.macd > getSectorTechnicalThresholds(s.sector).macd.neutralThreshold ? "text-red-500" : "text-emerald-500"}>{s.macd > getSectorTechnicalThresholds(s.sector).macd.neutralThreshold ? "+" : ""}{s.macd.toFixed(3)}</strong></div>
                               <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">MACD.DEA </span><strong>{s.macdDea.toFixed(3)}</strong></div>
                               <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">MACD.HIST </span><strong className={s.macdHist > getSectorTechnicalThresholds(s.sector).macd.neutralThreshold ? "text-red-500" : "text-emerald-500"}>{s.macdHist > getSectorTechnicalThresholds(s.sector).macd.neutralThreshold ? "+" : ""}{s.macdHist.toFixed(3)}</strong></div>
-                              <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">KDJ.K </span><strong className={s.kdjK > getSectorTechnicalThresholds(s.sector).kdj.overbought ? "text-red-500" : s.kdjK < getSectorTechnicalThresholds(s.sector).kdj.oversold ? "text-emerald-600" : ""}>{s.kdjK.toFixed(1)}</strong></div>
-                              <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">KDJ.D </span><strong className={s.kdjD > getSectorTechnicalThresholds(s.sector).kdj.overbought ? "text-red-500" : s.kdjD < getSectorTechnicalThresholds(s.sector).kdj.oversold ? "text-emerald-600" : ""}>{s.kdjD.toFixed(1)}</strong></div>
-                              <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">KDJ.J </span><strong className={s.kdjJ > 100 ? "text-red-500" : s.kdjJ < 0 ? "text-emerald-600" : ""}>{s.kdjJ.toFixed(1)}</strong></div>
+                              <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">KDJ.K </span><strong className={s.kdjK !== null && s.kdjK > getSectorTechnicalThresholds(s.sector).kdj.overbought ? "text-red-500" : s.kdjK !== null && s.kdjK < getSectorTechnicalThresholds(s.sector).kdj.oversold ? "text-emerald-600" : ""}>{s.kdjK === null ? "N/A" : s.kdjK.toFixed(1)}</strong></div>
+                              <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">KDJ.D </span><strong className={s.kdjD !== null && s.kdjD > getSectorTechnicalThresholds(s.sector).kdj.overbought ? "text-red-500" : s.kdjD !== null && s.kdjD < getSectorTechnicalThresholds(s.sector).kdj.oversold ? "text-emerald-600" : ""}>{s.kdjD === null ? "N/A" : s.kdjD.toFixed(1)}</strong></div>
+                              <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">KDJ.J </span><strong className={s.kdjJ !== null && s.kdjJ > 100 ? "text-red-500" : s.kdjJ !== null && s.kdjJ < 0 ? "text-emerald-600" : ""}>{s.kdjJ === null ? "N/A" : s.kdjJ.toFixed(1)}</strong></div>
                               <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">OBV </span><strong>{(s.obv / 1e6).toFixed(1)}M</strong></div>
-                              <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">ADX </span><strong className={s.adx > getSectorTechnicalThresholds(s.sector).adx.trendStrong ? "text-red-500" : ""}>{s.adx.toFixed(1)}</strong></div>
-                              <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">PDI/MDI </span><strong>{s.pdi.toFixed(1)}/{s.mdi.toFixed(1)}</strong></div>
+                              <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">ADX </span><strong className={s.adx !== null && s.adx > getSectorTechnicalThresholds(s.sector).adx.trendStrong ? "text-red-500" : ""}>{s.adx === null ? "N/A" : s.adx.toFixed(1)}</strong></div>
+                              <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">PDI/MDI </span><strong>{s.pdi === null ? "N/A" : s.pdi.toFixed(1)}/{s.mdi === null ? "N/A" : s.mdi.toFixed(1)}</strong></div>
                               <div className="p-1.5 bg-muted rounded"><span className="text-muted-foreground">量比 </span><strong className={s.volRatio > getSectorTechnicalThresholds(s.sector).volRatio.breakout ? "text-emerald-600" : s.volRatio < getSectorTechnicalThresholds(s.sector).volRatio.low ? "text-orange-600" : ""}>{s.volRatio.toFixed(2)}x</strong></div>
                             </div>
                           </div>
@@ -1707,13 +1709,13 @@ export default function Home() {
                     // Real trend days from price history (往前倒推统计)
                     const histPrices = priceHistory[s.ticker] || [s.close];
                     const td = countTrendDays(histPrices);
-                    const isBull = td.trend === "多头";
-                    const isBear = td.trend === "空头";
-                    const trendName = isBull ? "多头排列" : isBear ? "空头排列" : "震荡整理";
-                    const trendColor = isBull ? "bg-red-500" : isBear ? "bg-emerald-500" : "bg-amber-500";
-                    const trendTextColor = isBull ? "text-red-700" : isBear ? "text-emerald-700" : "text-amber-700";
-                    const trendBg = isBull ? "bg-red-50 border-red-300" : isBear ? "bg-emerald-50 border-emerald-300" : "bg-amber-50 border-amber-300";
-                    const trendDays = td.days;
+                    const isBull = td?.trend === "多头";
+                    const isBear = td?.trend === "空头";
+                    const trendName = isBull ? "多头排列" : isBear ? "空头排列" : "数据不足";
+                    const trendColor = isBull ? "bg-red-500" : isBear ? "bg-emerald-500" : "bg-gray-400";
+                    const trendTextColor = isBull ? "text-red-700" : isBear ? "text-emerald-700" : "text-gray-700";
+                    const trendBg = isBull ? "bg-red-50 border-red-300" : isBear ? "bg-emerald-50 border-emerald-300" : "bg-gray-50 border-gray-300";
+                    const trendDays = td?.days ?? 0;
                     
                     const alerts: { emoji: string; text: string; level: string }[] = [];
                     if (s.ma5 < s.ma10 && s.bias5 > -2 && s.bias5 < 2) alerts.push({ emoji: "🔴", text: "MA5下穿MA10，中期趋势转空", level: "high" });
@@ -1908,7 +1910,7 @@ export default function Home() {
                 currentPositionPct={safeUserPcts[displayStocks.findIndex(x => x.ticker === selectedTicker)] ?? 0}
                 onInterpret={() => setInterpretationRequested(true)}
                 isLoadingInterpretation={stockInterpretationLoading}
-                interpretation={stockInterpretation ? { summary: stockInterpretation.summary, dataEvidence: stockInterpretation.dataEvidence } : null}
+                interpretation={stockInterpretation ? { summary: stockInterpretation.summary, dataEvidence: stockInterpretation.dataEvidence, unavailable: stockInterpretation.unavailable } : null}
               />
             ) : (
               <div className="text-center text-muted-foreground py-12">请先选择一只股票</div>

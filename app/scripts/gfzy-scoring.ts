@@ -269,7 +269,7 @@ async function main() {
   const ma5 = calcMA(closes, 5);
   const ma10 = calcMA(closes, 10);
   const ma20 = calcMA(closes, 20);
-  const rsi = calcRSI(closes);
+  const rsi = calcRSI(closes)!;
   const { dif, dea, hist } = calcMACDSeries(closes);
   const macd = dif[dif.length - 1];
   const macdDea = dea[dea.length - 1];
@@ -280,10 +280,10 @@ async function main() {
   const kdjD = dArr[dArr.length - 1];
   const kdjJ = jArr[jArr.length - 1];
   const kdjCross = detectKDJCross(kArr, dArr);
-  const { obv, obvMa5 } = calcOBV(closes, volumes);
-  const { pdi, mdi, adx } = calcDMI(highs, lows, closes);
-  const bbPos = calcBBPos(closes);
-  const volRatio = calcVolRatio(volumes);
+  const { obv, obvMa5 } = calcOBV(closes, volumes)!;
+  const { pdi, mdi, adx } = calcDMI(highs, lows, closes)!;
+  const bbPos = calcBBPos(closes)!;
+  const volRatio = calcVolRatio(volumes)!;
   const ret1d = ((close - closes[closes.length - 2]) / closes[closes.length - 2]) * 100;
   const ret5d = ((close - closes[closes.length - 6]) / closes[closes.length - 6]) * 100;
   const bias5 = ((close - ma5) / ma5) * 100;

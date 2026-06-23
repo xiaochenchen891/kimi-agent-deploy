@@ -24,6 +24,7 @@ function baseTech(score: number) {
         { name: "技术预警", weight: 0.1, score, evidence: "mock" },
       ],
     },
+    dataIntegrity: { unavailable: [], reasons: [] },
   };
 }
 

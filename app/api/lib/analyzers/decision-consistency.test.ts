@@ -41,6 +41,7 @@ function baseTech(score: number, overrides: Record<string, number> = {}) {
         { name: "技术预警", weight: 0.1, score, evidence: "mock" },
       ],
     },
+    dataIntegrity: { unavailable: [], reasons: [] },
   };
 }
 

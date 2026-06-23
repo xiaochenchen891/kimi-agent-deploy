@@ -38,16 +38,16 @@ export function createPlaceholderStock(
     macd: 0,
     macdDea: 0,
     macdHist: 0,
-    kdjK: 50,
-    kdjD: 50,
-    kdjJ: 50,
+    kdjK: null,
+    kdjD: null,
+    kdjJ: null,
     obv: 0,
     obvMa5: 0,
     obvMa10: 0,
-    pdi: 0,
-    mdi: 0,
-    adx: 0,
-    adxr: 0,
+    pdi: null,
+    mdi: null,
+    adx: null,
+    adxr: null,
     volRatio: 0,
     bbPos: 0,
     consecutive: 0,
@@ -103,6 +103,15 @@ export function recalcFromHistory(
   const rsi = calcRSI(prices);
   const macd = calcMACD(prices);
   const macdFull = calcMACDFull(prices);
+  const bbPos = calcBBPos(prices);
+  const obv = calcOBV(prices, volumes);
+  const volRatio = calcVolRatio(volumes);
+
+  // 任一核心指标无法计算时返回占位，不静默使用中性值
+  if (rsi === null || macd === null || macdFull === null || bbPos === null || obv === null || volRatio === null) {
+    return createPlaceholderStock(stock);
+  }
+
   const macdDea = macdFull.dea;
   const macdHist = macdFull.hist;
   const macdCrossRaw = macdFull.prevDif !== undefined && macdFull.prevDea !== undefined
@@ -116,25 +125,21 @@ export function recalcFromHistory(
   const histForSlope = macdFull.prevHist !== undefined ? [macdFull.prevHist, macdFull.hist] : [macdFull.hist];
   const macdHistSlope = calcMACDHistSlope(histForSlope, 1);
 
-  // KDJ / OBV / DMI（需要 highs/lows，缺失时退化为中性值）
+  // KDJ / DMI（需要 highs/lows，缺失时置为 null，跳过相关风险维度）
   const hasHighLow = highs.length === prices.length && lows.length === prices.length && prices.length >= 10;
-  const kdj = hasHighLow
-    ? calcKDJ(prices, highs, lows)
-    : { k: 50, d: 50, j: 50 };
-  const kdjCross = hasHighLow && prices.length >= 2
+  const kdj = hasHighLow ? calcKDJ(prices, highs, lows) : null;
+  const kdjCross = kdj !== null && prices.length >= 2
     ? (() => {
         const kYesterday = calcKDJ(prices.slice(0, -1), highs.slice(0, -1), lows.slice(0, -1));
-        const dYesterday = calcKDJ(prices.slice(0, -1), highs.slice(0, -1), lows.slice(0, -1));
+        const dYesterday = kYesterday !== null ? calcKDJ(prices.slice(0, -1), highs.slice(0, -1), lows.slice(0, -1)) : null;
+        if (kYesterday === null || dYesterday === null) return "none";
         return detectKDJCross([kYesterday.k, kdj.k], [dYesterday.d, kdj.d]);
       })()
     : "none";
   const kdjCrossClean: "golden" | "dead" | undefined = kdjCross === "golden" || kdjCross === "dead" ? kdjCross : undefined;
-  const obv = calcOBV(prices, volumes);
-  const dmi = hasHighLow ? calcDMI(highs, lows, prices) : { pdi: 0, mdi: 0, adx: 0, adxr: 0 };
+  const dmi = hasHighLow ? calcDMI(highs, lows, prices) : null;
 
-  const bbPos = calcBBPos(prices);
   const consecutive = calcConsecutive(prices);
-  const volRatio = calcVolRatio(volumes);
   const ret1d = ((close - prevClose) / prevClose) * 100;
   const ret5d = ((close - close5d) / close5d) * 100;
   const ret20d = ((close - close20d) / close20d) * 100;
@@ -172,19 +177,21 @@ export function recalcFromHistory(
   if (macdHist > 0 && macdHistSlope < 0) dmHist = Math.min(10, Math.abs(macdHistSlope) / rc.macdHist.redShortenDivisor);
   else if (macdHist < 0) dmHist = Math.min(10, rc.macdHist.greenExpandBase + Math.abs(macdHist) * rc.macdHist.greenExpandMultiplier);
 
-  // KDJ 风险：J>100 或 J<0 为极端区
+  // KDJ 风险：J>100 或 J<0 为极端区（数据缺失时不计分）
   let dKdj = 0;
-  if (kdj.j > 100) dKdj = Math.min(rc.kdj.max, (kdj.j - 100) * rc.kdj.perUnit);
-  else if (kdj.j < 0) dKdj = Math.min(rc.kdj.max, Math.abs(kdj.j) * rc.kdj.perUnit);
+  if (kdj !== null) {
+    if (kdj.j > 100) dKdj = Math.min(rc.kdj.max, (kdj.j - 100) * rc.kdj.perUnit);
+    else if (kdj.j < 0) dKdj = Math.min(rc.kdj.max, Math.abs(kdj.j) * rc.kdj.perUnit);
+  }
 
   // OBV 风险：价涨 OBV 却跌破均线，量价背离
   let dObv = 0;
   if (ret1d > 0 && obv.obv < obv.obvMa5) dObv = rc.obv.positiveDivergence;
   else if (ret1d < 0 && obv.obv > obv.obvMa5) dObv = rc.obv.negativeDivergence;
 
-  // ADX 风险：趋势极强时乖离/RSI 风险放大
+  // ADX 风险：趋势极强时乖离/RSI 风险放大（数据缺失时不计分）
   let dAdx = 0;
-  if (dmi.adx > cfg.adx.trendStrong) {
+  if (dmi !== null && dmi.adx > cfg.adx.trendStrong) {
     dAdx = dmi.pdi > dmi.mdi ? rc.adx.uptrend : rc.adx.downtrend; // 上升趋势风险小，下降趋势风险大
   }
 
@@ -271,15 +278,15 @@ export function recalcFromHistory(
     macdDea,
     macdHist,
     macdCross,
-    kdjK: kdj.k,
-    kdjD: kdj.d,
-    kdjJ: kdj.j,
+    kdjK: kdj?.k ?? null,
+    kdjD: kdj?.d ?? null,
+    kdjJ: kdj?.j ?? null,
     kdjCross: kdjCrossClean,
     obv: obv.obv,
     obvMa5: obv.obvMa5,
-    pdi: dmi.pdi,
-    mdi: dmi.mdi,
-    adx: dmi.adx,
+    pdi: dmi?.pdi ?? null,
+    mdi: dmi?.mdi ?? null,
+    adx: dmi?.adx ?? null,
     bias20,
     volRatio,
     bbPos,
@@ -311,17 +318,17 @@ export function recalcFromHistory(
     macdDea,
     macdHist,
     macdCross,
-    kdjK: kdj.k,
-    kdjD: kdj.d,
-    kdjJ: kdj.j,
+    kdjK: kdj?.k ?? null,
+    kdjD: kdj?.d ?? null,
+    kdjJ: kdj?.j ?? null,
     kdjCross: kdjCrossClean,
     obv: obv.obv,
     obvMa5: obv.obvMa5,
     obvMa10: obv.obvMa10,
-    pdi: dmi.pdi,
-    mdi: dmi.mdi,
-    adx: dmi.adx,
-    adxr: dmi.adxr,
+    pdi: dmi?.pdi ?? null,
+    mdi: dmi?.mdi ?? null,
+    adx: dmi?.adx ?? null,
+    adxr: dmi?.adxr ?? null,
     volRatio,
     bbPos,
     consecutive,
@@ -355,15 +362,15 @@ interface WarningInput {
   macdDea?: number;
   macdHist?: number;
   macdCross?: "golden" | "dead" | "none";
-  kdjK?: number;
-  kdjD?: number;
-  kdjJ?: number;
+  kdjK?: number | null;
+  kdjD?: number | null;
+  kdjJ?: number | null;
   kdjCross?: "golden" | "dead" | "none";
   obv?: number;
   obvMa5?: number;
-  pdi?: number;
-  mdi?: number;
-  adx?: number;
+  pdi?: number | null;
+  mdi?: number | null;
+  adx?: number | null;
   bias20: number;
   volRatio: number;
   bbPos: number;
@@ -395,8 +402,10 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     const macdHist: number[] = [];
     for (let i = Math.max(14, n - 10); i <= lastIdx; i++) {
       const slice = p.slice(0, i + 1);
-      rsiHist.push(calcRSI(slice));
-      macdHist.push(calcMACD(slice));
+      const rsiVal = calcRSI(slice);
+      const macdVal = calcMACD(slice);
+      if (rsiVal !== null) rsiHist.push(rsiVal);
+      if (macdVal !== null) macdHist.push(macdVal);
     }
     const maxRsiRecent = Math.max(...rsiHist.slice(0, -1));
     const maxMacdRecent = Math.max(...macdHist.slice(0, -1));
@@ -458,14 +467,14 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
   if (n >= 3) {
     const macdYesterday = calcMACD(p.slice(0, -1));
     const macd2dAgo = calcMACD(p.slice(0, -2));
-    if (o.macd > 0 && o.macd < macdYesterday && macdYesterday < macd2dAgo) {
+    if (macdYesterday !== null && macd2dAgo !== null && o.macd > 0 && o.macd < macdYesterday && macdYesterday < macd2dAgo) {
       w.push({
         level: "warning",
         type: "MACD缩短",
         msg: `MACD红柱连续3天缩短(${macd2dAgo.toFixed(2)}→${macdYesterday.toFixed(2)}→${o.macd.toFixed(2)})，动能衰竭`,
         whyBrief: "MACD红柱连续缩短=多头力量在消退，类似于汽车加速但油门在松",
       });
-    } else if (o.macd > 0 && o.macd < macdYesterday * 0.85) {
+    } else if (macdYesterday !== null && o.macd > 0 && o.macd < macdYesterday * 0.85) {
       w.push({
         level: "warning",
         type: "MACD缩短",
@@ -493,9 +502,9 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
   } else if (o.kdjCross === "dead") {
     w.push({ level: "warning", type: "KDJ死叉", msg: `KDJ死叉形成(K=${o.kdjK?.toFixed(1)}, D=${o.kdjD?.toFixed(1)})，短线偏空`, whyBrief: "KDJ死叉是短线动能转空信号，尤其J>100时死叉杀伤力大" });
   }
-  if (o.kdjJ !== undefined && o.kdjJ > 100) {
+  if (o.kdjJ !== undefined && o.kdjJ !== null && o.kdjJ > 100) {
     w.push({ level: "warning", type: "KDJ超买", msg: `KDJ-J=${o.kdjJ.toFixed(1)} 进入极端超买区`, whyBrief: "J>100 是KDJ极端超买，短线随时可能回调" });
-  } else if (o.kdjJ !== undefined && o.kdjJ < 0) {
+  } else if (o.kdjJ !== undefined && o.kdjJ !== null && o.kdjJ < 0) {
     w.push({ level: "caution", type: "KDJ超卖", msg: `KDJ-J=${o.kdjJ.toFixed(1)} 进入极端超卖区`, whyBrief: "J<0 是KDJ极端超卖，短线反弹概率上升" });
   }
 
@@ -509,8 +518,8 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
   }
 
   // 6. ADX 趋势强度
-  if (o.adx !== undefined && o.adx > cfg.adx.trendStrong) {
-    const dir = o.pdi !== undefined && o.mdi !== undefined && o.pdi > o.mdi ? "上升" : "下降";
+  if (o.adx !== undefined && o.adx !== null && o.adx > cfg.adx.trendStrong) {
+    const dir = o.pdi !== undefined && o.pdi !== null && o.mdi !== undefined && o.mdi !== null && o.pdi > o.mdi ? "上升" : "下降";
     w.push({ level: "caution", type: "趋势强化", msg: `ADX=${o.adx.toFixed(1)}，${dir}趋势较强`, whyBrief: "ADX>25 表示趋势较强，此时应顺势而为，避免逆势操作" });
   }
 

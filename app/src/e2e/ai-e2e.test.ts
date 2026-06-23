@@ -111,10 +111,10 @@ describe("端到端自测：000001.SZ 平安银行", async () => {
     const volumes = h.volumes;
     const close = quotes["000001.SZ"].price;
 
-    const macd = calcMACDFull(prices);
-    const kdj = calcKDJ(prices, h.highs, h.lows);
-    const obv = calcOBV(prices, volumes);
-    const dmi = calcDMI(h.highs, h.lows, prices);
+    const macd = calcMACDFull(prices)!;
+    const kdj = calcKDJ(prices, h.highs, h.lows)!;
+    const obv = calcOBV(prices, volumes)!;
+    const dmi = calcDMI(h.highs, h.lows, prices)!;
 
     const marketContext = {
       topGainers: sentiment.topGainers,
@@ -145,7 +145,7 @@ describe("端到端自测：000001.SZ 平安银行", async () => {
       prices: prices.slice(-30),
       volumes: volumes.slice(-30),
       close,
-      rsi: calcRSI(prices),
+      rsi: calcRSI(prices)!,
       macd: macd.dif,
       macdDea: macd.dea,
       macdHist: macd.hist,
@@ -160,10 +160,10 @@ describe("端到端自测：000001.SZ 平安银行", async () => {
       ma5: calcMA(prices, 5),
       ma10: calcMA(prices, 10),
       ma20: calcMA(prices, 20),
-      volRatio: calcVolRatio(volumes),
+      volRatio: calcVolRatio(volumes)!,
       ret1d: (close - prices[prices.length - 2]) / prices[prices.length - 2] * 100,
       ret5d: (close - prices[prices.length - 6]) / prices[prices.length - 6] * 100,
-      bbPos: calcBBPos(prices),
+      bbPos: calcBBPos(prices)!,
       bias5: (close - calcMA(prices, 5)) / calcMA(prices, 5) * 100,
       userPositionPct: 10,
       style: inferStyle("银行"),

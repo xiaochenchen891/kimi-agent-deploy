@@ -40,10 +40,10 @@ function computeIndicators(prices: number[], volumes: number[]) {
   const ma5 = calcMA(prices, 5);
   const ma10 = calcMA(prices, 10);
   const ma20 = calcMA(prices, 20);
-  const rsi = calcRSI(prices);
-  const macd = calcMACD(prices);
-  const bbPos = calcBBPos(prices);
-  const volRatio = calcVolRatio(volumes);
+  const rsi = calcRSI(prices)!;
+  const macd = calcMACD(prices)!;
+  const bbPos = calcBBPos(prices)!;
+  const volRatio = calcVolRatio(volumes)!;
   const consecutive = calcConsecutive(prices);
   const bias5 = ((close - ma5) / ma5) * 100;
   const bias20 = ((close - ma20) / ma20) * 100;

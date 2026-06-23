@@ -48,6 +48,8 @@ export interface SentimentThresholds {
   mainlineAvgCold: number;
   /** 涨幅前 10 中主线板块数量偏多阈值 */
   mainlineTop10CountHot: number;
+  /** 大盘研判综合得分生效阈值（绝对值），超过才调整情绪面 */
+  compositeScoreThreshold: number;
 }
 
 export interface SentimentScores {
@@ -70,6 +72,8 @@ export interface SentimentScores {
   yesterdayLimitUpReturnBearish: number;
   mainlineStrong: number;
   mainlineWeak: number;
+  /** 大盘研判对情绪面的最大单边影响（分） */
+  compositeMaxImpact: number;
 }
 
 export interface SentimentConfig {
@@ -146,6 +150,7 @@ export const DEFAULT_SENTIMENT_CONFIG: SentimentConfig = {
     mainlineAvgHot: 2,
     mainlineAvgCold: 0,
     mainlineTop10CountHot: 4,
+    compositeScoreThreshold: 30,
   },
   scores: {
     newsBullish: 10,
@@ -167,6 +172,7 @@ export const DEFAULT_SENTIMENT_CONFIG: SentimentConfig = {
     yesterdayLimitUpReturnBearish: -6,
     mainlineStrong: 5,
     mainlineWeak: -3,
+    compositeMaxImpact: 10,
   },
 };
 

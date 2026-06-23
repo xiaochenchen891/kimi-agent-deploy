@@ -8,6 +8,7 @@ import { aiRouter } from "./routers/ai";
 import { fundamentalRouter } from "./routers/fundamental";
 import { predictionRouter } from "./routers/prediction";
 import { shareRouter } from "./routers/share";
+import { marketCompositeRouter } from "./routers/market-composite";
 
 export const appRouter = createRouter({
   ping: publicQuery.query(() => ({ ok: true, ts: Date.now() })),
@@ -20,6 +21,7 @@ export const appRouter = createRouter({
   fundamental: fundamentalRouter,
   prediction: predictionRouter,
   share: shareRouter,
+  marketComposite: marketCompositeRouter,
 });
 
 export type AppRouter = typeof appRouter;

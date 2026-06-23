@@ -4,11 +4,14 @@ import { createRouter, publicQuery } from "../middleware";
 import { normalizeTicker } from "../lib/ticker";
 import { detectMarketStress } from "../lib/analyzers/market-stress";
 import { fetchForumPosts } from "../lib/social-scraper";
+import { getMarketComposite } from "../lib/market-composite";
 import { analyzeSentiment } from "../lib/analyzers/sentiment";
 import { analyzeFundamental } from "../lib/analyzers/fundamental";
 import { getMarketConfig } from "../lib/config/market-config";
 import { getDataSourceConfig } from "../lib/config/data-source-config";
 import { callTushare } from "../lib/tushare";
+import { getRecentTradeDates, getLastTradeDate } from "../lib/trade-calendar";
+import { getLimitUpDownCounts } from "../lib/market-data-cache";
 import { fetchDailyBarsStrict, fetchMarketContextStrict, fetchFundamentalData } from "../lib/trend-research/fetcher";
 import { computeTechTrendScore, computeCompositeScore, trendFromScore, suggestionFromScore } from "../lib/trend-research/compute";
 
@@ -16,7 +19,7 @@ import { computeTechTrendScore, computeCompositeScore, trendFromScore, suggestio
 // 类型定义
 // ============================================================
 
-interface FuturesData {
+export interface FuturesData {
   date: string;
   ifLong: number; ifShort: number;
   icLong: number; icShort: number;
@@ -53,64 +56,32 @@ function fmtDate(d: Date): string {
   return d.toISOString().slice(0, 10).replace(/-/g, "");
 }
 
-function getDateRange(daysBack: number): { start: string; end: string } {
-  const end = new Date();
-  const start = new Date(end.getTime() - daysBack * 86400000);
-  return { start: fmtDate(start), end: fmtDate(end) };
-}
+// 从最近 10 个交易日中，找到已经有 Tushare 指数日线数据（000001.SH）的最新日期
+// 用 index_daily 代替 limit_list_d 做存在性检查，避免消耗 limit_list_d 的日配额
+const latestDateWithDataCache = new Map<string, { date: string; expiresAt: number }>();
+const LATEST_DATE_TTL_MS = 30 * 60 * 1000;
 
-// 🆕 获取最近一个交易日（跳过周末）
-function getLastTradeDate(): string {
-  const d = new Date();
-  for (let i = 0; i < 10; i++) {
-    const dw = d.getDay();
-    if (dw >= 1 && dw <= 5) return fmtDate(d);
-    d.setDate(d.getDate() - 1);
-  }
-  return fmtDate(d);
-}
-
-// 🆕 获取最近 N 个交易日（优先使用 Tushare 交易日历，失败则回退到跳过周末）
-async function getRecentTradeDates(count: number): Promise<string[]> {
-  const { start, end } = getDateRange(45);
-  try {
-    const res = await callTushare(
-      "trade_cal",
-      { exchange: "SSE", start_date: start, end_date: end, is_open: "1" },
-      "cal_date,is_open"
-    );
-    const dates = (res.data?.items || [])
-      .map((item: any[]) => String(item[0]))
-      .sort((a: string, b: string) => b.localeCompare(a));
-    return dates.slice(0, count);
-  } catch (e: any) {
-    console.warn("[trade_cal] 失败，回退到工作日推算:", e.message);
-    const dates: string[] = [];
-    const d = new Date();
-    while (dates.length < count && d.getTime() > Date.now() - 45 * 86400000) {
-      const dw = d.getDay();
-      if (dw >= 1 && dw <= 5) dates.push(fmtDate(d));
-      d.setDate(d.getDate() - 1);
-    }
-    return dates;
-  }
-}
-
-// 从最近交易日中，找到已经有 Tushare 数据（limit_list_d / ths_daily 非空）的最新日期
 async function getLatestTradeDateWithData(): Promise<string> {
+  const cacheKey = "latest";
+  const cached = latestDateWithDataCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.date;
+  }
+
   const dates = await getRecentTradeDates(10);
   for (const date of dates) {
     try {
-      const limitRes = await callTushare("limit_list_d", { trade_date: date, limit_type: "U" }, "ts_code");
-      if ((limitRes.data?.items || []).length > 0) return date;
-      const thsRes = await callTushare("ths_daily", { trade_date: date }, "ts_code");
-      if ((thsRes.data?.items || []).length > 0) return date;
+      const idxRes = await callTushare("index_daily", { ts_code: "000001.SH", trade_date: date }, "trade_date,close");
+      if ((idxRes.data?.items || []).length > 0) {
+        latestDateWithDataCache.set(cacheKey, { date, expiresAt: Date.now() + LATEST_DATE_TTL_MS });
+        return date;
+      }
     } catch (e: any) {
       console.warn(`[latestDate] ${date} 检查失败:`, e.message);
     }
   }
-  // 兜底：返回最近一个工作日
-  return getLastTradeDate();
+  // 兜底：返回最近一个交易日
+  return await getLastTradeDate();
 }
 
 interface SectorInfo {
@@ -326,13 +297,13 @@ async function getLimitUpStatsImpl(tradeDate: string): Promise<LimitUpStats> {
   if (dates.length === 0) dates.push(tradeDate);
   const empty = { total: 0, first: 0, second: 0, third: 0, fourth: 0, fifth: 0, ultra: 0 };
 
-  // 找到最近一个有 limit_list_d 数据的交易日
+  // 找到最近一个有 limit_list_d 数据的交易日（共享缓存，减少重复请求）
   let latestIndex = -1;
   let latestCodes: string[] = [];
   for (const [idx, date] of dates.entries()) {
     try {
-      const res = await callTushare("limit_list_d", { trade_date: date, limit_type: "U" }, "ts_code,pct_chg");
-      const codes = (res.data?.items || [])
+      const { upItems } = await getLimitUpDownCounts(date);
+      const codes = upItems
         .filter((item: any[]) => (Number(item[1]) || 0) > 0)
         .map((item: any[]) => String(item[0]));
       if (codes.length > 0) {
@@ -341,7 +312,7 @@ async function getLimitUpStatsImpl(tradeDate: string): Promise<LimitUpStats> {
         break;
       }
     } catch (e: any) {
-      console.warn(`[limit_list_d] ${date} 失败:`, e.message);
+      console.warn(`[limitUpStats] ${date} 失败:`, e.message);
     }
   }
 
@@ -354,9 +325,9 @@ async function getLimitUpStatsImpl(tradeDate: string): Promise<LimitUpStats> {
   for (const date of dates.slice(latestIndex + 1)) {
     if (prevCodes.size === 0) break;
     try {
-      const res = await callTushare("limit_list_d", { trade_date: date, limit_type: "U" }, "ts_code,pct_chg");
+      const { upItems } = await getLimitUpDownCounts(date);
       const dayCodes = new Set(
-        (res.data?.items || [])
+        upItems
           .filter((item: any[]) => (Number(item[1]) || 0) > 0)
           .map((item: any[]) => String(item[0]))
       );
@@ -369,7 +340,7 @@ async function getLimitUpStatsImpl(tradeDate: string): Promise<LimitUpStats> {
       }
       prevCodes = nextCodes;
     } catch (e: any) {
-      console.warn(`[limit_list_d] ${date} 失败:`, e.message);
+      console.warn(`[limitUpStats] ${date} 失败:`, e.message);
       break;
     }
   }
@@ -394,13 +365,13 @@ async function getUltraLimitUpList(tradeDate: string): Promise<Array<{ code: str
   const basicMap = await getStockBasicMap();
   const sectorNames = await getThsSectorNames();
 
-  // 找到最近一个有 limit_list_d 数据的交易日
+  // 找到最近一个有 limit_list_d 数据的交易日（共享缓存）
   let latestIndex = -1;
   let latestCodes: string[] = [];
   for (const [idx, date] of dates.entries()) {
     try {
-      const res = await callTushare("limit_list_d", { trade_date: date, limit_type: "U" }, "ts_code,pct_chg");
-      const codes = (res.data?.items || [])
+      const { upItems } = await getLimitUpDownCounts(date);
+      const codes = upItems
         .filter((item: any[]) => (Number(item[1]) || 0) > 0)
         .map((item: any[]) => String(item[0]));
       if (codes.length > 0) {
@@ -421,9 +392,9 @@ async function getUltraLimitUpList(tradeDate: string): Promise<Array<{ code: str
   for (const date of dates.slice(latestIndex + 1)) {
     if (prevCodes.size === 0) break;
     try {
-      const res = await callTushare("limit_list_d", { trade_date: date, limit_type: "U" }, "ts_code,pct_chg");
+      const { upItems } = await getLimitUpDownCounts(date);
       const dayCodes = new Set(
-        (res.data?.items || [])
+        upItems
           .filter((item: any[]) => (Number(item[1]) || 0) > 0)
           .map((item: any[]) => String(item[0]))
       );
@@ -471,14 +442,32 @@ async function getUltraLimitUpList(tradeDate: string): Promise<Array<{ code: str
 const MAINLINE_SECTOR_RE = dataSourceConfig.regex.mainlineSector;
 
 // 🆕 统计涨停/跌停个股所属概念的频次排名
+const limitConceptStatsCache = new Map<string, Promise<Array<{ name: string; count: number }>>>();
+
+function getLimitConceptStatsCacheKey(tradeDate: string, limitType: "U" | "D", topN: number) {
+  return `${tradeDate}:${limitType}:${topN}`;
+}
+
 async function getLimitConceptStats(
   tradeDate: string,
   limitType: "U" | "D",
   topN: number,
 ): Promise<Array<{ name: string; count: number }>> {
+  const key = getLimitConceptStatsCacheKey(tradeDate, limitType, topN);
+  if (!limitConceptStatsCache.has(key)) {
+    limitConceptStatsCache.set(key, getLimitConceptStatsImpl(tradeDate, limitType, topN));
+  }
+  return limitConceptStatsCache.get(key)!;
+}
+
+async function getLimitConceptStatsImpl(
+  tradeDate: string,
+  limitType: "U" | "D",
+  topN: number,
+): Promise<Array<{ name: string; count: number }>> {
   try {
-    const res = await callTushare("limit_list_d", { trade_date: tradeDate, limit_type: limitType }, "ts_code,pct_chg");
-    const items = res.data?.items || [];
+    const counts = await getLimitUpDownCounts(tradeDate);
+    const items = limitType === "U" ? counts.upItems : counts.downItems;
     if (items.length === 0) return [];
 
     const sectorNames = await getThsSectorNames();
@@ -512,14 +501,32 @@ async function getLimitConceptStats(
 }
 
 // 🆕 统计涨停/跌停个股所属行业（基于 stock_basic）的频次排名
+const limitIndustryStatsCache = new Map<string, Promise<Array<{ name: string; count: number }>>>();
+
+function getLimitIndustryStatsCacheKey(tradeDate: string, limitType: "U" | "D", topN: number) {
+  return `${tradeDate}:${limitType}:${topN}`;
+}
+
 async function getLimitIndustryStats(
   tradeDate: string,
   limitType: "U" | "D",
   topN: number,
 ): Promise<Array<{ name: string; count: number }>> {
+  const key = getLimitIndustryStatsCacheKey(tradeDate, limitType, topN);
+  if (!limitIndustryStatsCache.has(key)) {
+    limitIndustryStatsCache.set(key, getLimitIndustryStatsImpl(tradeDate, limitType, topN));
+  }
+  return limitIndustryStatsCache.get(key)!;
+}
+
+async function getLimitIndustryStatsImpl(
+  tradeDate: string,
+  limitType: "U" | "D",
+  topN: number,
+): Promise<Array<{ name: string; count: number }>> {
   try {
-    const res = await callTushare("limit_list_d", { trade_date: tradeDate, limit_type: limitType }, "ts_code,pct_chg");
-    const items = res.data?.items || [];
+    const counts = await getLimitUpDownCounts(tradeDate);
+    const items = limitType === "U" ? counts.upItems : counts.downItems;
     if (items.length === 0) return [];
 
     const basicMap = await getStockBasicMap();
@@ -550,8 +557,7 @@ async function getYesterdayLimitUpReturn(tradeDate: string): Promise<{ avgReturn
     const yesterday = dates[1]; // dates 按降序排列，第 1 个是昨日
 
     // 1. 取昨日涨停股
-    const upRes = await callTushare("limit_list_d", { trade_date: yesterday, limit_type: "U" }, "ts_code,pct_chg");
-    const upItems = upRes.data?.items || [];
+    const { upItems } = await getLimitUpDownCounts(yesterday);
     const codes = upItems
       .filter((item: any[]) => (Number(item[1]) || 0) > 0)
       .map((item: any[]) => String(item[0]));
@@ -932,7 +938,7 @@ async function fetchEastmoneyFutureMainContracts(): Promise<Record<string, strin
   return map;
 }
 
-async function fetchEastmoneyCITICHoldings(tradeDate: string): Promise<FuturesData | null> {
+export async function fetchEastmoneyCITICHoldings(tradeDate: string): Promise<FuturesData | null> {
   const contracts = await fetchEastmoneyFutureMainContracts();
   const em = dataSourceConfig.eastmoney;
   const { contracts: needed, brokerNames, requiredContracts } = dataSourceConfig.futures;
@@ -967,7 +973,7 @@ async function fetchEastmoneyCITICHoldings(tradeDate: string): Promise<FuturesDa
   };
 }
 
-async function fetchTushareCITICHoldings(tradeDate: string): Promise<FuturesData | null> {
+export async function fetchTushareCITICHoldings(tradeDate: string): Promise<FuturesData | null> {
   const { contracts: symbols, brokerNames, requiredContracts } = dataSourceConfig.futures;
   const holdings: Record<string, { long: number; short: number }> = {};
   for (const prefix of symbols) {
@@ -1001,7 +1007,7 @@ async function fetchTushareCITICHoldings(tradeDate: string): Promise<FuturesData
 // 辅助函数
 // ============================================================
 
-function calcMarketScore(limitUpCount: number, limitDownCount: number): number {
+function calcMarketScore(limitUpCount: number, limitDownCount: number): number | null {
   for (const rule of marketConfig.marketScoreRules) {
     const upOk = rule.limitUpGt === undefined || limitUpCount > rule.limitUpGt;
     const upLowOk = rule.limitUpLt === undefined || limitUpCount < rule.limitUpLt;
@@ -1011,7 +1017,7 @@ function calcMarketScore(limitUpCount: number, limitDownCount: number): number {
       return rule.score;
     }
   }
-  return 50;
+  return null;
 }
 
 // ============================================================
@@ -1056,6 +1062,7 @@ export const stockRouter = createRouter({
       let weakSectors: string[] = [];
       let marketScore: number | null = null;
       let source = "";
+      let marketDataStatus: "ok" | "no_data" | "quota_exhausted" | "no_matching_rule" = "ok";
 
       let topGainers: SectorInfo[] = [];
       let topLosers: SectorInfo[] = [];
@@ -1070,22 +1077,26 @@ export const stockRouter = createRouter({
       let usStockConcepts: Array<{ symbol: string; label: string; name: string; price: number; change: number; changePct: number; time: string }> = [];
       let stockIndustry: string | undefined;
       let stockSectorContext: { name: string; pctChg: number; rankByPct: number; position: string } | undefined;
+      let compositeScore: number | undefined;
+      let compositeSignal: string | undefined;
+      let compositeMainForce: string | undefined;
 
       try {
-        // 1. 涨停/跌停基础统计
-        const upRes = await callTushare("limit_list_d", { trade_date: lastTradeDate, limit_type: "U" }, "ts_code,trade_date,pct_chg");
-        const upItems = upRes.data?.items || [];
+        // 1. 涨停/跌停基础统计（带进程内缓存，减少 limit_list_d 日配额消耗）
+        const { up, down, upItems, downItems } = await getLimitUpDownCounts(lastTradeDate);
         limitUpCount = upItems.length;
-        const downRes = await callTushare("limit_list_d", { trade_date: lastTradeDate, limit_type: "D" }, "ts_code,trade_date,pct_chg");
-        const downItems = downRes.data?.items || [];
         limitDownCount = downItems.length;
-
-        upCount = upItems.filter((item: any[]) => (Number(item[2]) || 0) > 0).length;
-        downCount = downItems.filter((item: any[]) => (Number(item[2]) || 0) < 0).length;
+        upCount = up;
+        downCount = down;
 
         if (limitUpCount > 0 || limitDownCount > 0) {
           marketScore = calcMarketScore(limitUpCount, limitDownCount);
           source = `Tushare(涨停${limitUpCount}/跌停${limitDownCount})`;
+          if (marketScore === null) {
+            marketDataStatus = "no_matching_rule";
+          }
+        } else {
+          marketDataStatus = "no_data";
         }
 
         // 2. 市场面：板块涨幅排名 + 个股行业相对位置
@@ -1151,6 +1162,20 @@ export const stockRouter = createRouter({
         }
       } catch (e: any) {
         console.error("[market] Tushare limit_list_d获取失败:", e.message);
+        marketDataStatus = "quota_exhausted";
+      }
+
+      // 3.8 大盘研判综合信号
+      try {
+        const composite = await getMarketComposite(lastTradeDate);
+        const hasData = composite.dimensions.some((d) => d.status === "ok");
+        if (hasData) {
+          compositeScore = composite.compositeScore;
+          compositeSignal = composite.signalLabel;
+          compositeMainForce = composite.mainForceLabel;
+        }
+      } catch (e: any) {
+        console.warn("[market] 大盘研判失败:", e.message);
       }
 
       // 4. 焦点概念：AI / CPO / 光模块 等
@@ -1184,6 +1209,7 @@ export const stockRouter = createRouter({
         upCount,
         downCount,
         ret1d: 0, // 市场层面不针对个股，个股涨跌幅由调用方补充
+        compositeScore,
       });
 
       const result = {
@@ -1204,7 +1230,11 @@ export const stockRouter = createRouter({
         mainlineSectorStats,
         stockIndustry,
         stockSectorContext,
+        compositeScore,
+        compositeSignal,
+        compositeMainForce,
         marketScore, sentiment, source,
+        marketDataStatus,
         marketStress,
         updatedAt: new Date().toISOString(),
       };
@@ -1295,7 +1325,7 @@ export const stockRouter = createRouter({
   getCITICFutures: publicQuery
     .input(z.object({ tradeDate: z.string().optional() }))
     .query(async ({ input }) => {
-      const tradeDate = input.tradeDate || getLastTradeDate();
+      const tradeDate = input.tradeDate || await getLastTradeDate();
       const formatted = tradeDate.replace(/-/g, "");
 
       // 1. 东方财富

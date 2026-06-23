@@ -30,6 +30,10 @@ export interface MarketContext {
     top10Count: number;
     consecutiveDays: number;
   };
+  /** 大盘研判综合得分（-100 ~ +100） */
+  compositeScore?: number;
+  /** 大盘研判信号标签 */
+  compositeSignal?: string;
 }
 
 export interface SentimentInput {
@@ -98,9 +102,23 @@ export function analyzeSentiment(input: SentimentInput): SentimentAnalysis {
 
   const config = getSentimentConfig();
   const evidence: string[] = [];
-  let score = 50;
+  let score = 50; // baseline-neutral: 市场情绪维度中性基准，后续按多空信号加减分
 
   const ctx = input.marketContext;
+
+  // 0. 大盘研判综合信号
+  if (
+    ctx?.compositeScore !== undefined &&
+    Math.abs(ctx.compositeScore) >= config.thresholds.compositeScoreThreshold
+  ) {
+    const impact = Math.round(
+      (ctx.compositeScore / 100) * config.scores.compositeMaxImpact,
+    );
+    score += impact;
+    evidence.push(
+      `大盘研判综合得分 ${ctx.compositeScore}（${ctx.compositeSignal || "未知"}），情绪面${impact > 0 ? "加分" : "减分"}${Math.abs(impact)}`,
+    );
+  }
 
   // 1. 个股所在板块表现
   if (ctx?.stockSectorContext) {

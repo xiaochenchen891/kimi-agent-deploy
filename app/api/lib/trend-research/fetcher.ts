@@ -59,7 +59,9 @@ export async function fetchMarketContextStrict(tsCode: string): Promise<MarketCo
   const marketSentiment = await trpcQuery<any>("stock.getMarketSentiment", { ticker: tsCode });
 
   if (marketSentiment.marketScore === null || marketSentiment.marketScore === undefined) {
-    throw new Error(`无法获取 ${tsCode} 的市场情绪数据（stock.getMarketSentiment），请检查 Tushare 权限`);
+    console.warn(
+      `[fetchMarketContextStrict] ${tsCode} 的 limit_list_d 数据不可用（原因可能是非交易日、Tushare 频率/日配额超限），将使用其他可用市场情绪数据继续分析`,
+    );
   }
 
   return {
@@ -74,6 +76,8 @@ export async function fetchMarketContextStrict(tsCode: string): Promise<MarketCo
     yesterdayLimitUpReturn: marketSentiment.yesterdayLimitUpReturn,
     yesterdayLimitUpCount: marketSentiment.yesterdayLimitUpCount,
     mainlineSectorStats: marketSentiment.mainlineSectorStats,
+    compositeScore: marketSentiment.compositeScore,
+    compositeSignal: marketSentiment.compositeSignal,
   };
 }
 

@@ -20,6 +20,7 @@ interface MarketSentimentData {
   limitDownConceptStats?: RankItem[];
   yesterdayLimitUpReturn?: { avgReturn: number; count: number } | null;
   mainlineSectorStats?: { avgPctChg: number; top10Count: number; consecutiveDays: number } | null;
+  marketDataStatus?: "ok" | "no_data" | "quota_exhausted" | "no_matching_rule";
 }
 
 interface Props {
@@ -137,6 +138,13 @@ export function MarketSentimentPanel({ marketSentiment }: Props) {
             {!marketSentiment && (
               <div className="col-span-full text-xs text-muted-foreground py-2">
                 市场情绪数据加载中，请确保已添加股票并等待数据返回...
+              </div>
+            )}
+            {marketSentiment && marketSentiment.marketDataStatus && marketSentiment.marketDataStatus !== "ok" && (
+              <div className="col-span-full text-xs font-medium text-amber-600 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                {marketSentiment.marketDataStatus === "quota_exhausted" && "⚠️ 涨跌停数据获取失败（可能 Tushare 配额耗尽），市场分未参与计算"}
+                {marketSentiment.marketDataStatus === "no_data" && "⚠️ 当日无涨跌停数据，市场分未计算"}
+                {marketSentiment.marketDataStatus === "no_matching_rule" && "⚠️ 当前涨跌停数据无匹配规则，市场分未计算"}
               </div>
             )}
 
