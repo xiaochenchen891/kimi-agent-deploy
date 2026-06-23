@@ -117,7 +117,7 @@ export interface DecisionOutput {
   compositeScore: number;
   dimension: {
     technical: number;
-    sentiment: number;
+    sentiment?: number;
     fundamental?: number;
   };
   /** 前端计算的 6/9 维风险评分，AI 解读的重要输入 */

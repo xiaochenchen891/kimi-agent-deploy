@@ -853,10 +853,10 @@ async function fetchNewsForStock(tsCode: string, name: string) {
   }
 
   // 论坛/社交媒体舆情（雪球/同花顺/股吧）
-  let forumPosts: Array<import("../lib/social-scraper").ForumPost> = [];
+  let forumResult: import("../lib/social-scraper").ForumPostsAggregate = { posts: [], sourceStatus: {} };
   if (name) {
     try {
-      forumPosts = await fetchForumPosts(name, tsCode);
+      forumResult = await fetchForumPosts(name, tsCode);
     } catch (e: any) {
       console.warn(`[forum posts] ${name} 失败:`, e.message);
     }
@@ -869,7 +869,8 @@ async function fetchNewsForStock(tsCode: string, name: string) {
     majorNews: majorNews.slice(0, 10),
     hotNews: hotNews.slice(0, 10),
     topicNews: topicNews.slice(0, 10),
-    forumPosts,
+    forumPosts: forumResult.posts,
+    forumSourceStatus: forumResult.sourceStatus,
   };
 }
 

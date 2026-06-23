@@ -160,13 +160,14 @@ function buildSingleDecisionInput(
     entryZone: stock.entryZone,
   };
 
+  const sourceCount = 1 + (ctx.marketSentiment ? 1 : 0) + (ctx.fundamentalData?.analysis ? 1 : 0);
   const dataQuality = checkDataQuality({
     ticker: stock.ticker,
     prices: rawPrices,
     volumes: rawVols,
     close: currentClose,
     ret1d: stock.ret1d,
-    sourceCount: 1,
+    sourceCount,
     todayStr: formatDate(ctx.currentDate),
   });
 
@@ -625,7 +626,7 @@ export default function Home() {
     const d = currentDate;
     const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
     const dateStr = `${d.getMonth() + 1}/${d.getDate()} 周${weekdays[d.getDay()]}`;
-    document.title = `持仓管理 ${dateStr}`;
+    document.title = `中长线持仓仓位管理系统 ${dateStr}`;
   }, [currentDate]);
 
   // === Position storage ===
@@ -1032,7 +1033,7 @@ export default function Home() {
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-3 mb-1">
               <Wallet className="w-7 h-7 text-blue-500" />
-              <h1 className="text-xl font-bold">持仓仓位管理</h1>
+              <h1 className="text-xl font-bold">中长线持仓仓位管理系统</h1>
               <Link to="/citic-futures" className="ml-2 px-3 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded text-xs font-bold flex items-center gap-1 transition">
                 <BarChart3 className="w-3 h-3" /> 中信期指
               </Link>

@@ -23,29 +23,36 @@ export function detectMarketStress(input: MarketStressInput): MarketStress {
   const { marketScore, limitUpCount, limitDownCount, upCount = 0, downCount = 0, ret1d } = input;
   const config = getMarketStressConfig();
   const reasons: string[] = [];
+  let triggeredRule: MarketStressRule | undefined;
 
   // Market-wide stress: check most severe first
   for (const rule of config.rules) {
     if (rule.marketScoreLe !== undefined && marketScore !== null && marketScore <= rule.marketScoreLe) {
       reasons.push(formatReason(rule, marketScore));
+      triggeredRule = rule;
       break;
     }
     if (rule.limitDownGt !== undefined && limitDownCount > rule.limitDownGt) {
       reasons.push(formatReason(rule, limitDownCount));
+      triggeredRule = rule;
       break;
     }
     if (rule.upDownRatioLt !== undefined && downCount > 0 && upCount / downCount < rule.upDownRatioLt) {
       reasons.push(formatReason(rule, upCount / downCount));
+      triggeredRule = rule;
       break;
     }
     if (rule.limitUpGt !== undefined && limitUpCount > rule.limitUpGt) {
       reasons.push(formatReason(rule, limitUpCount));
+      triggeredRule = rule;
       break;
     }
   }
 
   let level: MarketStressLevel = "normal";
-  if (reasons.some((r) => r.includes("极端") || r.includes("恐慌") || r.includes("普跌"))) {
+  if (triggeredRule?.level) {
+    level = triggeredRule.level;
+  } else if (reasons.some((r) => r.includes("极端") || r.includes("恐慌") || r.includes("普跌"))) {
     level = "extreme";
   } else if (reasons.length > 0) {
     level = "elevated";

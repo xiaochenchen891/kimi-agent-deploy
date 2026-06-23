@@ -79,19 +79,26 @@ export function getAdaptiveDecisionWeights(
     weights.fundamental -= 0.05;
   }
 
-  // 2. 数据可用性调整：缺失的维度权重均摊到其他维度
-  if (dataAvailability?.sentiment === false) {
-    const redistribute = weights.sentiment / 2;
-    weights.technical += redistribute;
-    weights.fundamental += redistribute;
-    weights.sentiment = 0;
+  // 2. 数据可用性调整：缺失的维度权重均摊到其他可用维度
+  const sentimentMissing = dataAvailability?.sentiment === false;
+  const fundamentalMissing = dataAvailability?.fundamental === false;
+  const available = {
+    technical: true,
+    sentiment: !sentimentMissing,
+    fundamental: !fundamentalMissing,
+  };
+  const missingWeight =
+    (sentimentMissing ? weights.sentiment : 0) +
+    (fundamentalMissing ? weights.fundamental : 0);
+  const availableCount = Number(available.technical) + Number(available.sentiment) + Number(available.fundamental);
+  if (missingWeight > 0 && availableCount > 0) {
+    const add = missingWeight / availableCount;
+    if (available.technical) weights.technical += add;
+    if (available.sentiment) weights.sentiment += add;
+    if (available.fundamental) weights.fundamental += add;
   }
-  if (dataAvailability?.fundamental === false) {
-    const redistribute = weights.fundamental / 2;
-    weights.technical += redistribute;
-    weights.sentiment += redistribute;
-    weights.fundamental = 0;
-  }
+  if (sentimentMissing) weights.sentiment = 0;
+  if (fundamentalMissing) weights.fundamental = 0;
 
   return normalizeWeights(weights);
 }

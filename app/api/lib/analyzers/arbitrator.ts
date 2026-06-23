@@ -7,7 +7,7 @@ import type { ActionType, DecisionDimension, SignalArbitration } from "@/types/d
 
 export interface ArbitrationInput {
   technical: number;
-  sentiment: number;
+  sentiment?: number;
   fundamental?: number;
   risk?: number;
   hasTechnical: boolean;
@@ -26,7 +26,7 @@ function actionFromScore(score: number): ActionType {
   if (score >= 65) return "buy";
   if (score >= 50) return "hold";
   if (score >= 35) return "hold";
-  return "reduce";
+  return "sell";
 }
 
 export function arbitrateSignals(input: ArbitrationInput): SignalArbitration {
@@ -34,7 +34,7 @@ export function arbitrateSignals(input: ArbitrationInput): SignalArbitration {
   const riskBias = input.risk !== undefined ? 100 - input.risk : 50;
   const dims: { key: DecisionDimension; score: number; has: boolean }[] = [
     { key: "technical", score: input.technical, has: input.hasTechnical },
-    { key: "sentiment", score: input.sentiment, has: input.hasSentiment },
+    { key: "sentiment", score: input.sentiment ?? 50, has: input.hasSentiment },
     { key: "fundamental", score: input.fundamental ?? 50, has: input.hasFundamental },
     { key: "risk", score: riskBias, has: input.risk !== undefined },
   ];

@@ -17,7 +17,7 @@ export type { ActionType, DecisionOutput } from "@/types/decision";
 
 export interface DecisionInput {
   technical: TechnicalAnalysis;
-  sentiment: SentimentAnalysis;
+  sentiment?: SentimentAnalysis;
   fundamental?: FundamentalAnalysis;
   close: number;
   userPositionPct: number; // 0-100
@@ -126,8 +126,9 @@ function directionFromScore(score: number): "bullish" | "bearish" | "neutral" {
 
 function makeFactors(
   technical: TechnicalAnalysis,
-  sentiment: SentimentAnalysis,
+  sentiment: SentimentAnalysis | undefined,
   fundamental: FundamentalAnalysis | undefined,
+  hasSentiment: boolean,
   hasFundamental: boolean,
   riskContext: RiskContext | undefined,
   weights: DecisionWeights,
@@ -142,14 +143,17 @@ function makeFactors(
         technical.trend === "up" ? "向上" : technical.trend === "down" ? "向下" : "震荡"
       }`,
     },
-    {
+  ];
+
+  if (hasSentiment && sentiment) {
+    factors.push({
       dimension: "sentiment",
       direction: directionFromScore(sentiment.score),
       score: sentiment.score,
       contribution: Math.round((sentiment.score - 50) * weights.sentiment),
       text: `市场情绪面评分 ${sentiment.score}/100`,
-    },
-  ];
+    });
+  }
 
   if (hasFundamental && fundamental) {
     factors.push({
@@ -176,9 +180,10 @@ function makeFactors(
   return factors;
 }
 
-function buildConflictWarning(dim: { technical: number; sentiment: number; fundamental?: number }): string | undefined {
+function buildConflictWarning(dim: { technical: number; sentiment?: number; fundamental?: number }): string | undefined {
   const cfg = getDecisionEngineConfig().conflictWarning;
-  const scores = [dim.technical, dim.sentiment];
+  const scores = [dim.technical];
+  if (dim.sentiment !== undefined) scores.push(dim.sentiment);
   if (dim.fundamental !== undefined) scores.push(dim.fundamental);
   const spread = Math.max(...scores) - Math.min(...scores);
   if (spread > cfg.spreadThreshold) {
@@ -312,15 +317,17 @@ function applyMarketStress(
 }
 
 export function makeDecision(input: DecisionInput): DecisionOutput {
-  const { technical, sentiment, close, userPositionPct, riskTolerance = "medium", style, riskContext, dataAvailability, dataQuality, marketStress } = input;
+  const { technical, close, userPositionPct, riskTolerance = "medium", style, riskContext, dataAvailability, dataQuality, marketStress } = input;
+  const sentiment = input.sentiment;
   const fundamental = input.fundamental;
+  const hasSentiment: boolean = !!sentiment && (dataAvailability?.sentiment ?? true);
   const hasFundamental: boolean = !!fundamental && (dataAvailability?.fundamental ?? true);
 
-  const weights = getActionWeights(marketStress, { sentiment: dataAvailability?.sentiment ?? true, fundamental: hasFundamental }, style);
+  const weights = getActionWeights(marketStress, { sentiment: hasSentiment, fundamental: hasFundamental }, style);
 
   const compositeScore = Math.round(
     technical.score * weights.technical +
-    sentiment.score * weights.sentiment +
+    (hasSentiment ? sentiment!.score * weights.sentiment : 0) +
     (hasFundamental ? fundamental!.score * weights.fundamental : 0)
   );
 
@@ -338,11 +345,11 @@ export function makeDecision(input: DecisionInput): DecisionOutput {
   }
   targetPositionPct = Math.round(targetPositionPct);
 
-  // 置信度：三维分歧越小，置信度越高
+  // 置信度：可用维度分歧越小，置信度越高
   const confCfg = deCfg.confidence;
-  const scores = hasFundamental && fundamental
-    ? [technical.score, sentiment.score, fundamental.score]
-    : [technical.score, sentiment.score];
+  const scores = [technical.score];
+  if (hasSentiment && sentiment) scores.push(sentiment.score);
+  if (hasFundamental && fundamental) scores.push(fundamental.score);
   const avg = scores.reduce((a, b) => a + b, 0) / scores.length;
   const variance = scores.reduce((s, v) => s + Math.pow(v - avg, 2), 0) / scores.length;
   const agreement = Math.max(0, 100 - Math.sqrt(variance) * confCfg.varianceMultiplier);
@@ -351,17 +358,17 @@ export function makeDecision(input: DecisionInput): DecisionOutput {
       (compositeScore > 50 ? compositeScore : 100 - compositeScore) * confCfg.inverseScoreWeight
   );
 
-  const factors = makeFactors(technical, sentiment, fundamental, hasFundamental, riskContext, weights);
-  const conflictWarning = buildConflictWarning({ technical: technical.score, sentiment: sentiment.score, fundamental: hasFundamental ? fundamental?.score : undefined });
+  const factors = makeFactors(technical, sentiment, fundamental, hasSentiment, hasFundamental, riskContext, weights);
+  const conflictWarning = buildConflictWarning({ technical: technical.score, sentiment: hasSentiment ? sentiment?.score : undefined, fundamental: hasFundamental ? fundamental?.score : undefined });
 
   // 信号仲裁
   const arbitration = arbitrateSignals({
     technical: technical.score,
-    sentiment: sentiment.score,
+    sentiment: hasSentiment && sentiment ? sentiment.score : undefined,
     fundamental: hasFundamental && fundamental ? fundamental.score : undefined,
     risk: riskContext?.riskScore,
     hasTechnical: true,
-    hasSentiment: dataAvailability?.sentiment ?? true,
+    hasSentiment,
     hasFundamental,
   });
   confidence = Math.round(confidence * (arbitration.consistencyScore / 100));
@@ -386,26 +393,31 @@ export function makeDecision(input: DecisionInput): DecisionOutput {
   }
 
   const weightedTechnical = Math.round(technical.score * weights.technical);
-  const weightedSentiment = Math.round(sentiment.score * weights.sentiment);
-  const weightedFundamental = hasFundamental && fundamental
-    ? Math.round(fundamental.score * weights.fundamental)
-    : 0;
+  const weightedSentiment = hasSentiment && sentiment ? Math.round(sentiment.score * weights.sentiment) : 0;
+  const weightedFundamental = hasFundamental && fundamental ? Math.round(fundamental.score * weights.fundamental) : 0;
 
-  const pct = (w: number) => `${Math.round(w * 100)}%`;
   const evidence: string[] = [
     `技术面评分 ${technical.score}/100，趋势${technical.trend === "up" ? "向上" : technical.trend === "down" ? "向下" : "震荡"}`,
-    `市场情绪面评分 ${sentiment.score}/100`,
   ];
+  if (hasSentiment && sentiment) {
+    evidence.push(`市场情绪面评分 ${sentiment.score}/100`);
+  } else {
+    evidence.push("市场情绪数据未获取，不参与评分");
+  }
   if (hasFundamental && fundamental) {
     evidence.push(`基本面评分 ${fundamental.score}/100（成长${fundamental.growthScore} 盈利${fundamental.qualityScore} 财务安全${fundamental.valueScore}）`);
-    evidence.push(`综合得分 = ${technical.score}×${pct(weights.technical)} + ${sentiment.score}×${pct(weights.sentiment)} + ${fundamental.score}×${pct(weights.fundamental)} ≈ ${compositeScore}（技术${weightedTechnical} + 情绪${weightedSentiment} + 基本面${weightedFundamental}）`);
   } else {
     evidence.push("基本面数据未获取，不参与评分");
-    evidence.push(`综合得分 = ${technical.score}×${pct(weights.technical)} + ${sentiment.score}×${pct(weights.sentiment)} ≈ ${compositeScore}（技术${weightedTechnical} + 情绪${weightedSentiment}）`);
   }
+  const scoreParts = [`技术${weightedTechnical}`];
+  if (hasSentiment && sentiment) scoreParts.push(`情绪${weightedSentiment}`);
+  if (hasFundamental && fundamental) scoreParts.push(`基本面${weightedFundamental}`);
+  evidence.push(`综合得分 ≈ ${compositeScore}(${scoreParts.join(" + ")})`);
   evidence.push(`当前仓位 ${userPositionPct}%，建议调整至 ${targetPositionPct}%`);
   evidence.push(...technical.evidence);
-  evidence.push(...sentiment.evidence.slice(0, 2));
+  if (hasSentiment && sentiment) {
+    evidence.push(...sentiment.evidence.slice(0, 2));
+  }
   if (hasFundamental && fundamental) {
     evidence.push(...fundamental.evidence.slice(0, 2));
   }
@@ -460,7 +472,7 @@ export function makeDecision(input: DecisionInput): DecisionOutput {
     compositeScore,
     dimension: {
       technical: technical.score,
-      sentiment: sentiment.score,
+      sentiment: hasSentiment && sentiment ? sentiment.score : undefined,
       fundamental: hasFundamental && fundamental ? fundamental.score : undefined,
     },
     dim: riskContext?.dim,

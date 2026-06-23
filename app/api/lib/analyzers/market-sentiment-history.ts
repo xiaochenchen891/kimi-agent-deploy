@@ -3,7 +3,7 @@
  * 基于 Tushare 每日涨跌停数据（limit_list_d）和同花顺概念板块数据（ths_daily），
  * 计算每个交易日的情绪分，供回测模块使用，避免回测只依赖技术面。
  *
- * 所有数据均实时获取，不写入死数据；获取失败时按中性（50 分）处理并继续。
+ * 所有数据均实时获取，不写入死数据；获取失败时返回 null，让调用方感知缺失。
  */
 
 import { callTushare } from "../tushare";
@@ -13,7 +13,7 @@ import type { MarketContext } from "./sentiment";
 
 type LimitUpStats = { total: number; first: number; second: number; third: number; fourth: number; fifth: number; ultra: number };
 
-const scoreCache = new Map<string, Promise<number>>();
+const scoreCache = new Map<string, Promise<number | null>>();
 
 function cacheKey(date: string, ticker: string, focusKeywords: string[]): string {
   return `${date}:${ticker}:${focusKeywords.join(",")}`;
@@ -91,7 +91,7 @@ async function getSentimentScoreForDate(
   tradeDate: string,
   ticker: string,
   focusKeywords: string[]
-): Promise<number> {
+): Promise<number | null> {
   const [limitCtx, sectorCtx, focusCtx] = await Promise.all([
     getLimitSentiment(tradeDate),
     getSectorSentiment(tradeDate, ticker),
@@ -104,9 +104,10 @@ async function getSentimentScoreForDate(
     ...focusCtx,
   };
 
-  // 如果所有情绪数据都拿不到，直接返回中性分
+  // 如果所有情绪数据都拿不到，返回 null，让调用方明确感知失败
   if (!limitCtx && !sectorCtx && !focusCtx) {
-    return 50;
+    console.warn(`[market-sentiment-history] ${tradeDate} 所有情绪数据均获取失败`);
+    return null;
   }
 
   const result = analyzeSentiment({ ticker, marketContext });
@@ -118,13 +119,13 @@ async function getSentimentScoreForDate(
  * @param dates 交易日列表（YYYYMMDD）
  * @param ticker 股票代码，用于获取个股所属板块/概念表现
  * @param focusKeywords 焦点概念关键词列表
- * @returns 与 dates 一一对应的分数数组（0-100），任一日期失败时该日返回 50
+ * @returns 与 dates 一一对应的分数数组（0-100 或 null），任一日期失败时该日返回 null
  */
 export function getHistoricalSentimentScores(
   dates: string[],
   ticker: string,
   focusKeywords: string[] = []
-): Promise<number[]> {
+): Promise<(number | null)[]> {
   return Promise.all(
     dates.map((d) => {
       const key = cacheKey(d, ticker, focusKeywords);

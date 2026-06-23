@@ -138,8 +138,8 @@ const marketContextSchema = z.object({
   topGainers: z.array(z.object({ code: z.string(), name: z.string(), pctChg: z.number(), upNums: z.number() })),
   topLosers: z.array(z.object({ code: z.string(), name: z.string(), pctChg: z.number(), upNums: z.number() })),
   focusSectors: z.array(z.object({ code: z.string(), name: z.string(), pctChg: z.number(), rank: z.number(), upNums: z.number() })).optional(),
-  stockIndustry: z.string().optional(),
-  stockSectorContext: z.object({ name: z.string(), pctChg: z.number(), rankByPct: z.number(), position: z.string() }).optional(),
+  stockIndustry: z.string().nullish(),
+  stockSectorContext: z.object({ name: z.string(), pctChg: z.number(), rankByPct: z.number(), position: z.string() }).nullish(),
   sectorDistribution: z.array(z.object({ name: z.string(), upNums: z.number() })),
   limitUpStats: z.object({ total: z.number(), first: z.number(), second: z.number(), third: z.number(), fourth: z.number(), fifth: z.number(), ultra: z.number() }),
   ultraLimitUpList: z.array(z.object({ code: z.string(), name: z.string(), boards: z.number(), concepts: z.array(z.string()) })).optional(),
@@ -161,6 +161,7 @@ const newsContextSchema = z.object({
     bull: z.number(),
     bear: z.number(),
   })).optional(),
+  forumSourceStatus: z.record(z.string(), z.enum(["ok", "error"])).optional(),
 });
 
 const fundamentalAnalysisSchema = z.object({
@@ -304,11 +305,11 @@ async function analyzeSingleStockDecision(input: AnalyzeStockDecisionInput): Pro
     warnings: input.riskContext?.warnings,
   });
 
-  const sentiment = analyzeSentiment({
-    ticker: input.ticker,
-    name: input.name,
-    marketContext: input.marketContext
-      ? {
+  const sentiment = input.marketContext
+    ? analyzeSentiment({
+        ticker: input.ticker,
+        name: input.name,
+        marketContext: {
           topGainers: input.marketContext.topGainers,
           topLosers: input.marketContext.topLosers,
           focusSectors: input.marketContext.focusSectors,
@@ -316,14 +317,14 @@ async function analyzeSingleStockDecision(input: AnalyzeStockDecisionInput): Pro
           limitUpStats: input.marketContext.limitUpStats,
           ultraLimitUpList: input.marketContext.ultraLimitUpList,
           usStockConcepts: input.marketContext.usStockConcepts,
-        }
-      : undefined,
-    announcements: input.newsContext?.announcements.map((a) => ({ title: a.title })),
-    majorNews: input.newsContext?.majorNews.map((n) => ({ title: n.title, content: n.content })),
-    hotNews: input.newsContext?.hotNews.map((n) => ({ title: n.title })),
-    topicNews: input.newsContext?.topicNews?.map((n) => ({ title: n.title })),
-    forumPosts: input.newsContext?.forumPosts?.map((p) => ({ title: p.title })),
-  });
+        },
+        announcements: input.newsContext?.announcements.map((a) => ({ title: a.title })),
+        majorNews: input.newsContext?.majorNews.map((n) => ({ title: n.title, content: n.content })),
+        hotNews: input.newsContext?.hotNews.map((n) => ({ title: n.title })),
+        topicNews: input.newsContext?.topicNews?.map((n) => ({ title: n.title })),
+        forumPosts: input.newsContext?.forumPosts?.map((p) => ({ title: p.title })),
+      })
+    : undefined;
 
   const fundamental: FundamentalAnalysis | undefined = input.fundamentalAnalysis;
 
@@ -379,7 +380,7 @@ const decisionOutputSchema: z.ZodType<DecisionOutput> = z.object({
   confidence: z.number(),
   riskLevel: z.enum(["low", "medium", "high"]),
   compositeScore: z.number(),
-  dimension: z.object({ technical: z.number(), sentiment: z.number(), fundamental: z.number() }),
+  dimension: z.object({ technical: z.number(), sentiment: z.number().optional(), fundamental: z.number().optional() }),
   dim: stockDimensionSchema.optional(),
   signals: z.array(z.string()).optional(),
   riskFactors: z.array(z.string()).optional(),
@@ -503,7 +504,7 @@ export const aiRouter = createRouter({
       })
     )
     .query(async ({ input }) => {
-      let sentimentScores: number[] | undefined;
+      let sentimentScores: (number | null)[] | undefined;
       if (input.dates && input.dates.length > 0) {
         try {
           sentimentScores = await getHistoricalSentimentScores(input.dates, input.ticker, input.focusKeywords);
@@ -554,7 +555,7 @@ export const aiRouter = createRouter({
     .query(async ({ input }) => {
       return Promise.all(
         input.items.map(async (item) => {
-          let sentimentScores: number[] | undefined;
+          let sentimentScores: (number | null)[] | undefined;
           if (item.dates && item.dates.length > 0) {
             try {
               sentimentScores = await getHistoricalSentimentScores(item.dates, item.ticker, input.focusKeywords);

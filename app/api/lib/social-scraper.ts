@@ -25,6 +25,13 @@ export interface ForumPost {
   bear: number;
 }
 
+export type SourceStatus = "ok" | "error";
+
+export interface ForumPostsResult {
+  posts: ForumPost[];
+  status: SourceStatus;
+}
+
 export function judgeForumPost(title: string): { sentiment: ForumPostSentiment; bull: number; bear: number } {
   const { bull, bear } = countSentiment(title);
   let sentiment: ForumPostSentiment = "neutral";
@@ -47,22 +54,22 @@ async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 800
 }
 
 // 东方财富股吧热帖（按阅读 + 评论排序）
-async function fetchEastmoneyGubaPosts(tsCode: string): Promise<ForumPost[]> {
+async function fetchEastmoneyGubaPosts(tsCode: string): Promise<ForumPostsResult> {
   const cfg = getDataSourceConfig().eastmoney;
   const stockCode = tsCode.split(".")[0] || "";
-  if (!stockCode) return [];
+  if (!stockCode) return { posts: [], status: "ok" };
   try {
     const res = await fetchWithTimeout(
       cfg.gubaListUrl(stockCode),
       { headers: { "User-Agent": cfg.userAgent, Referer: "https://guba.eastmoney.com/" } },
       cfg.timeoutMs
     );
-    if (!res.ok) return [];
+    if (!res.ok) return { posts: [], status: "error" };
     const text = await res.text();
     const m = text.match(/var article_list=({.*?});/s);
-    if (!m) return [];
+    if (!m) return { posts: [], status: "error" };
     const json = JSON.parse(m[1]);
-    const posts = (json.re || []).map((p: any) => ({
+    const postsRaw = (json.re || []).map((p: any) => ({
       title: String(p.post_title || ""),
       author: String(p.user_nickname || ""),
       time: String(p.post_publish_time || ""),
@@ -71,8 +78,8 @@ async function fetchEastmoneyGubaPosts(tsCode: string): Promise<ForumPost[]> {
       id: String(p.post_id || ""),
       barCode: String(p.stockbar_code || ""),
     }));
-    posts.sort((a: any, b: any) => b.clicks + b.comments * 10 - (a.clicks + a.comments * 10));
-    return posts.slice(0, 5).map((p: any) => {
+    postsRaw.sort((a: any, b: any) => b.clicks + b.comments * 10 - (a.clicks + a.comments * 10));
+    const posts = postsRaw.slice(0, 5).map((p: any) => {
       const judge = judgeForumPost(p.title);
       return {
         source: "东财股吧",
@@ -83,17 +90,18 @@ async function fetchEastmoneyGubaPosts(tsCode: string): Promise<ForumPost[]> {
         ...judge,
       };
     });
+    return { posts, status: "ok" };
   } catch (e: any) {
     console.warn(`[forum eastmoney] ${tsCode} 失败:`, e.message);
-    return [];
+    return { posts: [], status: "error" };
   }
 }
 
 // 东方财富研报评级
-async function fetchEastmoneyReports(tsCode: string): Promise<ForumPost[]> {
+async function fetchEastmoneyReports(tsCode: string): Promise<ForumPostsResult> {
   const cfg = getDataSourceConfig().eastmoney;
   const code = tsCode.split(".")[0] || "";
-  if (!code) return [];
+  if (!code) return { posts: [], status: "ok" };
   const end = new Date();
   const begin = new Date(end.getTime() - 365 * 86400000);
   const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -103,10 +111,10 @@ async function fetchEastmoneyReports(tsCode: string): Promise<ForumPost[]> {
       { headers: { "User-Agent": cfg.userAgent, Referer: "https://data.eastmoney.com/" } },
       cfg.timeoutMs
     );
-    if (!res.ok) return [];
+    if (!res.ok) return { posts: [], status: "error" };
     const json = (await res.json()) as any;
     const items = json?.data || [];
-    return items.slice(0, 5).map((item: any) => {
+    const posts = items.slice(0, 5).map((item: any) => {
       const title = `【${item.orgSName || "券商"}】${String(item.title || "").replace(/<[^>]+>/g, "")}`;
       const rating = String(item.emRatingName || "");
       let sentiment: ForumPostSentiment = "neutral";
@@ -135,27 +143,28 @@ async function fetchEastmoneyReports(tsCode: string): Promise<ForumPost[]> {
         bear,
       };
     });
+    return { posts, status: "ok" };
   } catch (e: any) {
     console.warn(`[forum eastmoney report] ${tsCode} 失败:`, e.message);
-    return [];
+    return { posts: [], status: "error" };
   }
 }
 
 // 机构调研（东方财富 RPT_ORG_SURVEY）
-async function fetchOrgSurveys(tsCode: string): Promise<ForumPost[]> {
+async function fetchOrgSurveys(tsCode: string): Promise<ForumPostsResult> {
   const cfg = getDataSourceConfig().eastmoney;
   const code = tsCode.split(".")[0] || "";
-  if (!code) return [];
+  if (!code) return { posts: [], status: "ok" };
   try {
     const res = await fetchWithTimeout(
       cfg.orgSurveyUrl(code, 3),
       { headers: { "User-Agent": cfg.userAgent, Referer: "https://data.eastmoney.com/" } },
       cfg.timeoutMs
     );
-    if (!res.ok) return [];
+    if (!res.ok) return { posts: [], status: "error" };
     const json = (await res.json()) as any;
     const items = json?.result?.data || [];
-    return items.slice(0, 3).map((item: any) => {
+    const posts = items.slice(0, 3).map((item: any) => {
       const receiveObj = String(item.RECEIVE_OBJECT || "投资者").slice(0, 30);
       const way = String(item.RECEIVE_WAY_EXPLAIN || "调研").slice(0, 40);
       const title = `【机构调研】${receiveObj}：${way}`;
@@ -170,9 +179,10 @@ async function fetchOrgSurveys(tsCode: string): Promise<ForumPost[]> {
         ...judge,
       };
     });
+    return { posts, status: "ok" };
   } catch (e: any) {
     console.warn(`[forum org survey] ${tsCode} 失败:`, e.message);
-    return [];
+    return { posts: [], status: "error" };
   }
 }
 
@@ -196,8 +206,9 @@ async function getRecentTradeDates(count: number): Promise<string[]> {
   }
 }
 
-async function fetchDragonList(tsCode: string): Promise<ForumPost[]> {
+async function fetchDragonList(tsCode: string): Promise<ForumPostsResult> {
   const dates = await getRecentTradeDates(15);
+  let hasError = false;
   for (const date of dates) {
     try {
       const listRes = await callTushare("top_list", { trade_date: date }, "");
@@ -222,25 +233,29 @@ async function fetchDragonList(tsCode: string): Promise<ForumPost[]> {
         bull = judge.bull;
         bear = judge.bear;
       }
-      return [{
-        source: "龙虎榜",
-        title: `龙虎榜：${reason.slice(0, 60)}`,
-        hot: `${date} · 机构净买入 ${(netBuy / 10000).toFixed(0)} 万`,
-        url: `https://data.eastmoney.com/stock/lhb/${date}/${tsCode.split(".")[0]}.html`,
-        time: date,
-        sentiment,
-        bull,
-        bear,
-      }];
+      return {
+        posts: [{
+          source: "龙虎榜",
+          title: `龙虎榜：${reason.slice(0, 60)}`,
+          hot: `${date} · 机构净买入 ${(netBuy / 10000).toFixed(0)} 万`,
+          url: `https://data.eastmoney.com/stock/lhb/${date}/${tsCode.split(".")[0]}.html`,
+          time: date,
+          sentiment,
+          bull,
+          bear,
+        }],
+        status: "ok",
+      };
     } catch (e: any) {
+      hasError = true;
       console.warn(`[forum dragon list] ${tsCode} ${date} 失败:`, e.message);
     }
   }
-  return [];
+  return { posts: [], status: hasError ? "error" : "ok" };
 }
 
 // 雪球讨论搜索（API 容易被 WAF，失败静默返回空，后续可通过 Cookie/代理增强）
-async function fetchXueqiuPosts(keyword: string): Promise<ForumPost[]> {
+async function fetchXueqiuPosts(keyword: string): Promise<ForumPostsResult> {
   const cfg = getDataSourceConfig().xueqiu;
   try {
     const res = await fetchWithTimeout(
@@ -254,10 +269,10 @@ async function fetchXueqiuPosts(keyword: string): Promise<ForumPost[]> {
       },
       cfg.timeoutMs
     );
-    if (!res.ok) return [];
+    if (!res.ok) return { posts: [], status: "error" };
     const json = (await res.json()) as any;
     const list = json?.data?.list || json?.list || [];
-    return list.slice(0, cfg.count).map((item: any) => {
+    const posts = list.slice(0, cfg.count).map((item: any) => {
       const title = String(item.title || item.description || "").replace(/<[^>]+>/g, "");
       const id = String(item.id || "");
       const userId = String(item.user_id || "");
@@ -270,23 +285,25 @@ async function fetchXueqiuPosts(keyword: string): Promise<ForumPost[]> {
         ...judgeForumPost(title),
       };
     });
+    return { posts, status: "ok" };
   } catch (e: any) {
     console.warn(`[forum xueqiu] ${keyword} 失败:`, e.message);
-    return [];
+    return { posts: [], status: "error" };
   }
 }
 
 // 新浪财经股吧热帖（GB2312 编码，可直接解析帖子列表）
-async function fetchSinaGubaPosts(tsCode: string): Promise<ForumPost[]> {
+async function fetchSinaGubaPosts(tsCode: string): Promise<ForumPostsResult> {
   const cfg = getDataSourceConfig().sinaGuba;
   const code = tsCode.split(".")[0] || "";
-  if (!code) return [];
+  if (!code) return { posts: [], status: "ok" };
   try {
     const res = await fetchWithTimeout(
       cfg.listUrl(code),
       { headers: { "User-Agent": cfg.userAgent, Referer: cfg.referer } },
       cfg.timeoutMs
     );
+    if (!res.ok) return { posts: [], status: "error" };
     const buf = await res.arrayBuffer();
     const text = iconv.decode(Buffer.from(buf), "gb2312");
     const posts: ForumPost[] = [];
@@ -302,24 +319,25 @@ async function fetchSinaGubaPosts(tsCode: string): Promise<ForumPost[]> {
         ...judgeForumPost(title),
       });
     }
-    return posts;
+    return { posts, status: "ok" };
   } catch (e: any) {
     console.warn(`[forum sina guba] ${tsCode} 失败:`, e.message);
-    return [];
+    return { posts: [], status: "error" };
   }
 }
 
 // 同花顺个股资讯页（GBK 编码，多为 JS 渲染，这里做基础 HTML 链接解析兜底）
-async function fetchTonghuashunPosts(name: string, tsCode: string): Promise<ForumPost[]> {
+async function fetchTonghuashunPosts(name: string, tsCode: string): Promise<ForumPostsResult> {
   const cfg = getDataSourceConfig().tonghuashun;
   const code = tsCode.split(".")[0] || "";
-  if (!code) return [];
+  if (!code) return { posts: [], status: "ok" };
   try {
     const res = await fetchWithTimeout(
       cfg.newsUrl(code),
       { headers: { "User-Agent": cfg.userAgent, Referer: cfg.referer } },
       cfg.timeoutMs
     );
+    if (!res.ok) return { posts: [], status: "error" };
     const buf = await res.arrayBuffer();
     const text = iconv.decode(Buffer.from(buf), "gbk");
     const posts: ForumPost[] = [];
@@ -339,10 +357,10 @@ async function fetchTonghuashunPosts(name: string, tsCode: string): Promise<Foru
         ...judgeForumPost(rawTitle),
       });
     }
-    return posts;
+    return { posts, status: "ok" };
   } catch (e: any) {
     console.warn(`[forum tonghuashun] ${tsCode} 失败:`, e.message);
-    return [];
+    return { posts: [], status: "error" };
   }
 }
 
@@ -351,10 +369,11 @@ async function fetchTonghuashunPosts(name: string, tsCode: string): Promise<Foru
  * 雪球/同花顺若被反爬则自动降级，东财股吧作为主要稳定来源。
  */
 // SearXNG 聚合搜索（雪球/同花顺/韭研公社等），失败静默降级
-async function fetchSearxNGPosts(name: string, tsCode: string): Promise<ForumPost[]> {
+async function fetchSearxNGPosts(name: string, tsCode: string): Promise<ForumPostsResult> {
   const cfg = getDataSourceConfig().searxng;
   const code = tsCode.split(".")[0] || "";
   const queries = [`${name} 雪球`, `${name} 同花顺`, `${name} 股吧`, `${code} 股票 讨论`];
+  let hasError = false;
   const domainSourceMap: Record<string, string> = {
     "xueqiu.com": "雪球",
     "10jqka.com.cn": "同花顺",
@@ -394,13 +413,14 @@ async function fetchSearxNGPosts(name: string, tsCode: string): Promise<ForumPos
           url,
           ...judgeForumPost(title),
         });
-        if (results.length >= cfg.count) return results;
+        if (results.length >= cfg.count) return { posts: results, status: "ok" };
       }
     } catch (e: any) {
+      hasError = true;
       console.warn(`[forum searxng] ${q} 失败:`, e.message);
     }
   }
-  return results;
+  return { posts: results, status: hasError ? "error" : "ok" };
 }
 
 const SOURCE_PRIORITY: Record<string, number> = {
@@ -415,7 +435,12 @@ const SOURCE_PRIORITY: Record<string, number> = {
   "财联社": 35,
 };
 
-export async function fetchForumPosts(name: string, tsCode: string): Promise<ForumPost[]> {
+export interface ForumPostsAggregate {
+  posts: ForumPost[];
+  sourceStatus: Record<string, SourceStatus>;
+}
+
+export async function fetchForumPosts(name: string, tsCode: string): Promise<ForumPostsAggregate> {
   const [eastmoneyGuba, eastmoneyReport, orgSurvey, dragonList, sinaGuba, xueqiu, tonghuashun, searxng] = await Promise.all([
     fetchEastmoneyGubaPosts(tsCode),
     fetchEastmoneyReports(tsCode),
@@ -427,15 +452,25 @@ export async function fetchForumPosts(name: string, tsCode: string): Promise<For
     fetchSearxNGPosts(name, tsCode),
   ]);
   const merged = [
-    ...eastmoneyGuba,
-    ...eastmoneyReport,
-    ...orgSurvey,
-    ...dragonList,
-    ...sinaGuba,
-    ...xueqiu,
-    ...tonghuashun,
-    ...searxng,
+    ...eastmoneyGuba.posts,
+    ...eastmoneyReport.posts,
+    ...orgSurvey.posts,
+    ...dragonList.posts,
+    ...sinaGuba.posts,
+    ...xueqiu.posts,
+    ...tonghuashun.posts,
+    ...searxng.posts,
   ];
+  const sourceStatus: Record<string, SourceStatus> = {
+    东财股吧: eastmoneyGuba.status,
+    东财研报: eastmoneyReport.status,
+    机构调研: orgSurvey.status,
+    龙虎榜: dragonList.status,
+    新浪股吧: sinaGuba.status,
+    雪球: xueqiu.status,
+    同花顺: tonghuashun.status,
+    SearXNG: searxng.status,
+  };
   // 按来源优先级 + 情绪词命中密度排序，高质量/高观点密度优先
   merged.sort((a, b) => {
     const prioA = (SOURCE_PRIORITY[a.source] || 0) + a.bull + a.bear;
@@ -443,5 +478,5 @@ export async function fetchForumPosts(name: string, tsCode: string): Promise<For
     return prioB - prioA;
   });
   // 不截断总数：各抓取器内部已限制数量，前端按来源分组展示
-  return merged;
+  return { posts: merged, sourceStatus };
 }

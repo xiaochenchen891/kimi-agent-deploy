@@ -66,6 +66,8 @@ export interface TechnicalScoringConfig {
     volRatioWithRet1d: {
       highUp: number;     // 量大且上涨
       lowUp: number;      // 量小且上涨
+      highDown: number;   // 量大且下跌
+      lowDown: number;    // 量小且下跌
     };
     obv: {
       bullish: number;    // OBV 放量配合
@@ -145,6 +147,8 @@ export const DEFAULT_TECHNICAL_SCORING_CONFIG: TechnicalScoringConfig = {
     volRatioWithRet1d: {
       highUp: 25,
       lowUp: -25,
+      highDown: -25,
+      lowDown: 10,
     },
     obv: {
       bullish: 15,

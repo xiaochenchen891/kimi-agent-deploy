@@ -255,6 +255,12 @@ function scoreVolumePrice(
   } else if (volRatio < cfg.volRatio.low && ret1d > 0) {
     score += scoring.volumePrice.volRatioWithRet1d.lowUp;
     reasons.push(`缩量上涨（量比${volRatio.toFixed(2)}）`);
+  } else if (volRatio > cfg.volRatio.high && ret1d < 0) {
+    score += scoring.volumePrice.volRatioWithRet1d.highDown;
+    reasons.push(`放量下跌（量比${volRatio.toFixed(2)}）`);
+  } else if (volRatio < cfg.volRatio.low && ret1d < 0) {
+    score += scoring.volumePrice.volRatioWithRet1d.lowDown;
+    reasons.push(`缩量下跌（量比${volRatio.toFixed(2)}）`);
   }
 
   // OBV

@@ -286,7 +286,7 @@ function AuthLayoutContent({
               {!isCollapsed ? (
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="font-semibold tracking-tight truncate">
-                    持仓仓位管理系统
+                    中长线持仓仓位管理系统
                   </span>
                 </div>
               ) : null}

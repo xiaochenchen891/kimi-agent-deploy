@@ -32,4 +32,12 @@ describe("decision-config", () => {
     expect(weights.sentiment).toBeGreaterThan(DEFAULT_DECISION_WEIGHTS.sentiment);
     expect(weights.technical + weights.sentiment + weights.fundamental).toBe(1);
   });
+
+  it("gives all missing weight to technical when both sentiment and fundamental are missing", () => {
+    const weights = getAdaptiveDecisionWeights({ level: "normal" }, { sentiment: false, fundamental: false });
+    expect(weights.sentiment).toBe(0);
+    expect(weights.fundamental).toBe(0);
+    expect(weights.technical).toBe(1);
+    expect(weights.technical + weights.sentiment + weights.fundamental).toBe(1);
+  });
 });

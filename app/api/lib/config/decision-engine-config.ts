@@ -151,7 +151,7 @@ export const DEFAULT_DECISION_ENGINE_CONFIG: DecisionEngineConfig = {
       action: "hold",
       label: "持有观望",
       fullPositionCap: 100,
-      fullPositionLabel: "持有（上升趋势中拿住）",
+      fullPositionLabel: "考虑减仓（上升趋势中仓位已满，做T降风险）",
       addPct: 0,
       maxTarget: 0,
       reduceFloor: 50,

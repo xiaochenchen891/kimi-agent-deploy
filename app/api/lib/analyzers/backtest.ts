@@ -26,8 +26,8 @@ export interface BacktestInput {
   takeProfitPct?: number;     // 单笔 T 止盈，默认 3%
   maxTacticalPct?: number;    // 最大做T仓位，默认 30
   tacticalStepPct?: number;   // 每次加/减仓步长，默认 10
-  // 情绪面分数序列（与 prices 同序，缺失时默认 50 中性）
-  sentimentScores?: number[];
+  // 情绪面分数序列（与 prices 同序，缺失或获取失败时为 null）
+  sentimentScores?: (number | null)[];
 }
 
 interface Lot {
@@ -163,7 +163,8 @@ export function runBacktest(input: BacktestInput): BacktestResult {
       bias5: ind.bias5,
     });
 
-    const sentimentScore = sentimentScores?.[i] ?? 50;
+    const rawSentimentScore = sentimentScores?.[i];
+    const sentimentScore = rawSentimentScore ?? 50;
     const score = Math.round(technical.score * 0.7 + sentimentScore * 0.3);
 
     // 1) 先检查已有做T仓位的止损/止盈
