@@ -14,6 +14,40 @@ import { Paths } from "@contracts/constants";
 
 const app = new Hono<{ Bindings: HttpBindings }>();
 
+function getProcedureType(router: any, path: string): "query" | "mutation" | "subscription" | null {
+  const parts = path.split(".");
+  let current = router;
+  for (const part of parts) {
+    if (!current) return null;
+    if (current._def?.record?.[part]) {
+      current = current._def.record[part];
+    } else if (current[part]) {
+      current = current[part];
+    } else {
+      return null;
+    }
+  }
+  return current?._def?.type ?? null;
+}
+
+// 简单滑动窗口限流：每个 IP 对 AI 批量决策最多 1 次 / 30 秒，防止旧客户端或异常刷新造成请求风暴
+const aiRateLimitWindowMs = 30 * 1000;
+const aiRateLimitMap = new Map<string, number>();
+
+function getClientIp(c: any): string {
+  const forwarded = c.req.header("x-forwarded-for");
+  if (forwarded) return forwarded.split(",")[0].trim();
+  return c.env?.incoming?.socket?.remoteAddress ?? "unknown";
+}
+
+function checkAiRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const last = aiRateLimitMap.get(ip) ?? 0;
+  if (now - last < aiRateLimitWindowMs) return false;
+  aiRateLimitMap.set(ip, now);
+  return true;
+}
+
 app.use(bodyLimit({ maxSize: 50 * 1024 * 1024 }));
 app.get(Paths.oauthCallback, createOAuthCallbackHandler());
 app.get("/api/kimi/auth-url", createKimiAuthUrlHandler());
@@ -38,16 +72,38 @@ app.use("/api/trpc/*", async (c) => {
     }
   }
 
-  // AI 路由的输入可能很长（价格/成交量数组、市场上下文等）。
-  // 对于仍为 query 的过程，把 POST body 转成 GET query 参数；已改为 mutation 的过程直接透传 POST。
-  const aiMutationPaths = new Set(["ai.analyzeStockDecision", "ai.generateStockInterpretation"]);
-  if (req.method === "POST" && path.startsWith("ai.") && !aiMutationPaths.has(path)) {
-    try {
-      const body = await req.json();
-      url.searchParams.set("input", JSON.stringify(body));
-      req = new Request(url.toString(), { method: "GET", headers: req.headers });
-    } catch (e) {
-      console.error("[trpc] POST->GET conversion failed:", e);
+  // AI 批量决策限流
+  if (path === "ai.analyzeStockDecisions") {
+    const ip = getClientIp(c);
+    if (!checkAiRateLimit(ip)) {
+      console.log(`[trpc] rate limited ai.analyzeStockDecisions ip=${ip}`);
+      return c.json(
+        {
+          error: {
+            json: {
+              message: "Too many requests, please wait",
+              code: -32029,
+              data: { code: "TOO_MANY_REQUESTS", httpStatus: 429, path },
+            },
+          },
+        },
+        429
+      );
+    }
+  }
+
+  // AI 路由输入可能很长。对于 query 过程，客户端用 POST 发送大 body 避免 URL 过长，
+  // 服务端需要把 POST body 转成 GET query 参数；mutation 过程直接透传 POST。
+  if (req.method === "POST" && isAi) {
+    const type = getProcedureType(appRouter, path);
+    if (type === "query") {
+      try {
+        const body = await req.json();
+        url.searchParams.set("input", JSON.stringify(body));
+        req = new Request(url.toString(), { method: "GET", headers: req.headers });
+      } catch (e) {
+        console.error("[trpc] POST->GET conversion failed:", e);
+      }
     }
   }
 

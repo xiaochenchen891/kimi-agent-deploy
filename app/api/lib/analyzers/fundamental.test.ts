@@ -2,10 +2,9 @@ import { describe, it, expect } from "vitest";
 import { analyzeFundamental } from "./fundamental";
 
 describe("analyzeFundamental", () => {
-  it("returns neutral when no data", () => {
-    const result = analyzeFundamental(null);
-    expect(result.score).toBe(50);
-    expect(result.evidence[0]).toContain("暂无最新财务指标");
+  it("throws when no data", () => {
+    expect(() => analyzeFundamental(null)).toThrow("缺少基本面财务指标数据");
+    expect(() => analyzeFundamental({ ticker: "000001.SZ" })).toThrow("缺少基本面财务指标数据");
   });
 
   it("scores high for strong growth and quality", () => {

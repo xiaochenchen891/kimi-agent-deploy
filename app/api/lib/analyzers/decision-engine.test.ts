@@ -143,6 +143,25 @@ describe("makeDecision", () => {
     expect(result.finalAction).toBe("reduce");
   });
 
+  it("does not suggest reduce for empty position under critical risk", () => {
+    const result = makeDecision(
+      baseInput({
+        tech: 55,
+        sent: 55,
+        fund: 55,
+        userPct: 0,
+        riskContext: {
+          riskScore: 60,
+          warnings: [{ level: "critical", type: "业绩暴雷", msg: "业绩大幅下滑" }],
+          totalPositionPct: 0,
+        },
+      })
+    );
+    expect(result.riskCheck.suggestedAction).toBe("hold");
+    expect(result.riskCheck.suggestedTargetPct).toBe(0);
+    expect(result.finalAction).toBe("hold");
+  });
+
   it("keeps original recommendation when risk is low", () => {
     const result = makeDecision(baseInput({ tech: 80, sent: 80, fund: 80, userPct: 20 }));
     expect(result.action).toBe("strong_buy");

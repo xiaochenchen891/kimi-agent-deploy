@@ -3,9 +3,14 @@ import iconv from "iconv-lite";
 import { createRouter, publicQuery } from "../middleware";
 import { normalizeTicker } from "../lib/ticker";
 import { detectMarketStress } from "../lib/analyzers/market-stress";
+import { fetchForumPosts } from "../lib/social-scraper";
+import { analyzeSentiment } from "../lib/analyzers/sentiment";
+import { analyzeFundamental } from "../lib/analyzers/fundamental";
 import { getMarketConfig } from "../lib/config/market-config";
 import { getDataSourceConfig } from "../lib/config/data-source-config";
 import { callTushare } from "../lib/tushare";
+import { fetchDailyBarsStrict, fetchMarketContextStrict, fetchFundamentalData } from "../lib/trend-research/fetcher";
+import { computeTechTrendScore, computeCompositeScore, trendFromScore, suggestionFromScore } from "../lib/trend-research/compute";
 
 // ============================================================
 // 类型定义
@@ -847,6 +852,16 @@ async function fetchNewsForStock(tsCode: string, name: string) {
     }
   }
 
+  // 论坛/社交媒体舆情（雪球/同花顺/股吧）
+  let forumPosts: Array<import("../lib/social-scraper").ForumPost> = [];
+  if (name) {
+    try {
+      forumPosts = await fetchForumPosts(name, tsCode);
+    } catch (e: any) {
+      console.warn(`[forum posts] ${name} 失败:`, e.message);
+    }
+  }
+
   return {
     ticker: tsCode,
     name,
@@ -854,6 +869,7 @@ async function fetchNewsForStock(tsCode: string, name: string) {
     majorNews: majorNews.slice(0, 10),
     hotNews: hotNews.slice(0, 10),
     topicNews: topicNews.slice(0, 10),
+    forumPosts,
   };
 }
 
@@ -1301,6 +1317,88 @@ export const stockRouter = createRouter({
     }),
 
   // 批量获取股票历史日线（用于首页指标计算）
+  getTrendResearchScore: publicQuery
+    .input(z.object({ ticker: z.string() }))
+    .query(async ({ input }) => {
+      const tsCode = normalizeTicker(input.ticker);
+      const name = input.ticker; // 名称可由 stock_basic 补充，若失败不影响评分
+
+      const [bars, marketContext, fundamentalData] = await Promise.all([
+        fetchDailyBarsStrict(tsCode),
+        fetchMarketContextStrict(tsCode),
+        fetchFundamentalData(tsCode, { strict: true }),
+      ]);
+
+      const { score: techScore, details } = computeTechTrendScore(
+        bars,
+        marketContext.stockSectorContext?.pctChg,
+      );
+      const sentiment = analyzeSentiment({ ticker: tsCode, name, marketContext });
+      const fundamental = analyzeFundamental(fundamentalData);
+      const compositeScore = computeCompositeScore(techScore, sentiment.score, fundamental.score);
+      const suggestion = suggestionFromScore(compositeScore);
+
+      return {
+        ticker: tsCode,
+        techScore,
+        sentimentScore: sentiment.score,
+        fundamentalScore: fundamental.score,
+        compositeScore,
+        trend: trendFromScore(techScore),
+        suggestion,
+        details,
+        calculation: {
+          composite: {
+            techWeighted: Math.round(techScore * 0.45),
+            sentimentWeighted: Math.round(sentiment.score * 0.25),
+            fundamentalWeighted: Math.round(fundamental.score * 0.30),
+            sum: techScore * 0.45 + sentiment.score * 0.25 + fundamental.score * 0.30,
+          },
+          technical: {
+            maWeighted: Math.round(details.maScore * 0.40),
+            zigzagWeighted: Math.round(details.zigzagScore * 0.30),
+            cycleWeighted: Math.round(details.cycleScore * 0.20),
+            volumeWeighted: Math.round(details.volumeScore * 0.10),
+            sum:
+              details.maScore * 0.40 +
+              details.zigzagScore * 0.30 +
+              details.cycleScore * 0.20 +
+              details.volumeScore * 0.10,
+          },
+          fundamental: {
+            growthScore: fundamental.growthScore,
+            qualityScore: fundamental.qualityScore,
+            valueScore: fundamental.valueScore,
+          },
+          sentimentEvidence: sentiment.evidence.slice(0, 4),
+        },
+        updatedAt: new Date().toISOString(),
+      };
+    }),
+
+  // 批量获取趋势研究技术面评分（用于融入决策引擎技术面）
+  getTrendResearchScores: publicQuery
+    .input(z.object({ tickers: z.array(z.string()).min(1).max(30) }))
+    .query(async ({ input }) => {
+      const result: Record<string, { techScore: number; trend: "up" | "down" | "sideways" }> = {};
+      await Promise.all(
+        input.tickers.map(async (ticker) => {
+          try {
+            const tsCode = normalizeTicker(ticker);
+            const [bars, marketContext] = await Promise.all([
+              fetchDailyBarsStrict(tsCode),
+              fetchMarketContextStrict(tsCode),
+            ]);
+            const { score: techScore } = computeTechTrendScore(bars, marketContext.stockSectorContext?.pctChg);
+            result[tsCode] = { techScore, trend: trendFromScore(techScore) };
+          } catch (e: any) {
+            console.error(`[getTrendResearchScores] ${ticker} 失败:`, e.message);
+          }
+        })
+      );
+      return result;
+    }),
+
   getDailyHistory: publicQuery
     .input(z.object({ tickers: z.array(z.string()), days: z.number().min(5).max(120).default(60) }))
     .query(async ({ input }) => {

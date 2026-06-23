@@ -59,13 +59,7 @@ export function analyzeFundamental(data: FundamentalData | null): FundamentalAna
   const cfg = getFundamentalScoringConfig();
 
   if (!data || !data.latestIndicator) {
-    return {
-      score: cfg.neutralScore,
-      growthScore: cfg.neutralScore,
-      qualityScore: cfg.neutralScore,
-      valueScore: cfg.neutralScore,
-      evidence: ["暂无最新财务指标，基本面按中性处理"],
-    };
+    throw new Error("缺少基本面财务指标数据");
   }
 
   const ind = data.latestIndicator;

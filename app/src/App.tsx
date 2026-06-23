@@ -3,6 +3,7 @@ import Home from './pages/Home'
 import CITICFutures from './pages/CITICFutures'
 import Login from './pages/Login'
 import NotFound from './pages/NotFound'
+import Share from './pages/Share'
 import { AuthGuard } from './components/AuthGuard'
 
 function ProtectedHome() {
@@ -27,6 +28,7 @@ export default function App() {
       <Route path="/" element={<ProtectedHome />} />
       <Route path="/citic-futures" element={<ProtectedCITICFutures />} />
       <Route path="/login" element={<Login />} />
+      <Route path="/s/:token" element={<Share />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   )

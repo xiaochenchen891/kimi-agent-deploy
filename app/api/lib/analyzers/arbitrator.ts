@@ -8,7 +8,7 @@ import type { ActionType, DecisionDimension, SignalArbitration } from "@/types/d
 export interface ArbitrationInput {
   technical: number;
   sentiment: number;
-  fundamental: number;
+  fundamental?: number;
   risk?: number;
   hasTechnical: boolean;
   hasSentiment: boolean;
@@ -35,7 +35,7 @@ export function arbitrateSignals(input: ArbitrationInput): SignalArbitration {
   const dims: { key: DecisionDimension; score: number; has: boolean }[] = [
     { key: "technical", score: input.technical, has: input.hasTechnical },
     { key: "sentiment", score: input.sentiment, has: input.hasSentiment },
-    { key: "fundamental", score: input.fundamental, has: input.hasFundamental },
+    { key: "fundamental", score: input.fundamental ?? 50, has: input.hasFundamental },
     { key: "risk", score: riskBias, has: input.risk !== undefined },
   ];
 

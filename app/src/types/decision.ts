@@ -118,7 +118,7 @@ export interface DecisionOutput {
   dimension: {
     technical: number;
     sentiment: number;
-    fundamental: number;
+    fundamental?: number;
   };
   /** 前端计算的 6/9 维风险评分，AI 解读的重要输入 */
   dim?: StockDimension;

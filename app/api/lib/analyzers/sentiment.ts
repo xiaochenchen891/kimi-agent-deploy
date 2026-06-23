@@ -41,6 +41,8 @@ export interface SentimentInput {
   majorNews?: NewsItem[];
   hotNews?: NewsItem[];
   topicNews?: NewsItem[];
+  /** 论坛舆情（雪球/同花顺/股吧等） */
+  forumPosts?: NewsItem[];
 }
 
 export interface SentimentAnalysis {
@@ -48,7 +50,7 @@ export interface SentimentAnalysis {
   evidence: string[];
 }
 
-function countSentiment(text: string): { bull: number; bear: number } {
+export function countSentiment(text: string): { bull: number; bear: number } {
   const config = getSentimentConfig();
   const normalized = text.toLowerCase();
   let bull = 0;
@@ -90,6 +92,10 @@ function analyzeNews(headline: string, items: NewsItem[] | undefined): { score: 
 }
 
 export function analyzeSentiment(input: SentimentInput): SentimentAnalysis {
+  if (!input.marketContext) {
+    throw new Error("缺少市场情绪数据");
+  }
+
   const config = getSentimentConfig();
   const evidence: string[] = [];
   let score = 50;
@@ -214,8 +220,40 @@ export function analyzeSentiment(input: SentimentInput): SentimentAnalysis {
   score += topic.score;
   evidence.push(...topic.evidence);
 
+  // 9. 论坛舆情（雪球/同花顺/股吧等热门讨论）
+  const forum = analyzeForumSentiment(input.forumPosts);
+  score += forum.score;
+  evidence.push(...forum.evidence);
+
   return {
     score: Math.max(5, Math.min(95, Math.round(score))),
     evidence,
   };
+}
+
+function analyzeForumSentiment(items: NewsItem[] | undefined): { score: number; evidence: string[] } {
+  if (!items || items.length === 0) return { score: 0, evidence: [] };
+  const config = getSentimentConfig();
+  let net = 0;
+  let bullCount = 0;
+  let bearCount = 0;
+  for (const item of items.slice(0, config.thresholds.forumMaxItems)) {
+    const text = `${item.title} ${item.content ?? ""}`;
+    const { bull, bear } = countSentiment(text);
+    net += bull - bear;
+    bullCount += bull;
+    bearCount += bear;
+  }
+  const evidence: string[] = [];
+  let score = 0;
+  if (net > config.thresholds.forumNetScore) {
+    score = config.scores.forumBullish;
+    evidence.push(`论坛舆情（雪球/同花顺/股吧）利好情绪占优（+${bullCount}/-${bearCount}）`);
+  } else if (net < -config.thresholds.forumNetScore) {
+    score = config.scores.forumBearish;
+    evidence.push(`论坛舆情（雪球/同花顺/股吧）利空情绪占优（+${bullCount}/-${bearCount}）`);
+  } else {
+    evidence.push(`论坛舆情（雪球/同花顺/股吧）情绪中性（+${bullCount}/-${bearCount}）`);
+  }
+  return { score, evidence };
 }

@@ -14,8 +14,8 @@ const ACTION_ICONS: Record<string, React.ReactNode> = {
   sell: <AlertTriangle className="w-4 h-4" />,
 };
 
-function ScoreBar({ label, score, icon }: { label: string; score: number; icon: React.ReactNode }) {
-  const color = getScoreBgClass(score);
+function ScoreBar({ label, score, icon, missing }: { label: string; score?: number; icon: React.ReactNode; missing?: boolean }) {
+  const color = score === undefined ? "bg-slate-300" : getScoreBgClass(score);
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-xs">
@@ -23,10 +23,12 @@ function ScoreBar({ label, score, icon }: { label: string; score: number; icon: 
           {icon}
           <span>{label}</span>
         </div>
-        <span className="font-bold text-slate-700">{score}</span>
+        <span className={`font-bold ${missing || score === undefined ? "text-amber-600" : "text-slate-700"}`}>
+          {missing || score === undefined ? "未获取" : score}
+        </span>
       </div>
       <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-        <div className={`h-full ${color} transition-all`} style={{ width: `${score}%` }} />
+        <div className={`h-full ${color} transition-all`} style={{ width: score === undefined ? "0%" : `${score}%` }} />
       </div>
     </div>
   );
@@ -164,27 +166,7 @@ export function DecisionPanel({ decision, currentPositionPct, interpretation, is
           </div>
         )}
 
-        {/* 数据质量 */}
-        {!decision.dataQuality.healthy ? (
-          <div className="rounded-lg border border-amber-300 bg-amber-50 p-2 flex items-start gap-2 text-xs text-amber-800">
-            <Database className="w-4 h-4 flex-shrink-0 mt-0.5" />
-            <div>
-              <div className="font-bold">数据质量异常</div>
-              <ul className="list-disc list-inside">
-                {decision.dataQuality.issues.map((issue, i) => (
-                  <li key={i}>{issue}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        ) : (
-          <div className="flex items-center gap-1 text-[10px] text-emerald-600">
-            <Database className="w-3 h-3" />
-            数据质量正常 · 来源 {decision.dataQuality.sourceCount} 个
-          </div>
-        )}
-
-        {/* 操作建议概览 */}
+        {/* 操作建议概览 -- 数据质量提示已根据用户反馈移除 -- */}
         <div className={`rounded-lg border p-3 ${meta.bg}`}>
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2 flex-wrap">
@@ -338,7 +320,12 @@ function DecisionEvidenceCollapsible({
             <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">三维度得分</div>
             <ScoreBar label="技术面" score={decision.dimension.technical} icon={<BarChart3 className="w-3 h-3" />} />
             <ScoreBar label="市场情绪面" score={decision.dimension.sentiment} icon={<Newspaper className="w-3 h-3" />} />
-            <ScoreBar label="基本面" score={decision.dimension.fundamental} icon={<Building2 className="w-3 h-3" />} />
+            <ScoreBar
+              label="基本面"
+              score={decision.dimension.fundamental}
+              missing={decision.dimension.fundamental === undefined}
+              icon={<Building2 className="w-3 h-3" />}
+            />
           </div>
 
           {/* 综合得分公式 */}
@@ -348,7 +335,9 @@ function DecisionEvidenceCollapsible({
               <span className="font-black text-indigo-700">{decision.compositeScore}</span>
             </div>
             <div className="text-[10px] text-indigo-600 mt-1 leading-relaxed">
-              {decision.dimension.technical}×{Math.round((decision.weights?.technical ?? 0.45) * 100)}% + {decision.dimension.sentiment}×{Math.round((decision.weights?.sentiment ?? 0.25) * 100)}% + {decision.dimension.fundamental}×{Math.round((decision.weights?.fundamental ?? 0.30) * 100)}% ≈ {decision.compositeScore}
+              {decision.dimension.fundamental !== undefined
+                ? `${decision.dimension.technical}×${Math.round((decision.weights?.technical ?? 0.45) * 100)}% + ${decision.dimension.sentiment}×${Math.round((decision.weights?.sentiment ?? 0.25) * 100)}% + ${decision.dimension.fundamental}×${Math.round((decision.weights?.fundamental ?? 0.30) * 100)}% ≈ ${decision.compositeScore}`
+                : `${decision.dimension.technical}×${Math.round((decision.weights?.technical ?? 0.45) * 100)}% + ${decision.dimension.sentiment}×${Math.round((decision.weights?.sentiment ?? 0.25) * 100)}% ≈ ${decision.compositeScore}`}
             </div>
           </div>
 

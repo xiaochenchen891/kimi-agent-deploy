@@ -100,7 +100,7 @@ describe("decision consistency invariants", () => {
   });
 
   it("reduce trigger references stopLoss and reducePrice, not addPrice", () => {
-    const result = makeDecision(baseInput({ tech: 50, sent: 50, fund: 50, userPct: 90 }));
+    const result = makeDecision(baseInput({ tech: 50, sent: 50, fund: 50, userPct: 100 }));
     expect(result.finalAction).toBe("reduce");
     expect(result.trigger).toContain(result.levels.reducePrice.toFixed(2));
     expect(result.trigger).toContain(result.levels.stopLoss.toFixed(2));

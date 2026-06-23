@@ -14,6 +14,10 @@ export interface SentimentThresholds {
   newsNetScore: number;
   /** 新闻条数上限 */
   newsMaxItems: number;
+  /** 论坛舆情净得分阈值 */
+  forumNetScore: number;
+  /** 论坛舆情条数上限 */
+  forumMaxItems: number;
   /** 板块/焦点概念涨跌幅阈值（%） */
   sectorPctChg: number;
   /** 美股映射涨跌幅阈值（%） */
@@ -49,6 +53,8 @@ export interface SentimentThresholds {
 export interface SentimentScores {
   newsBullish: number;
   newsBearish: number;
+  forumBullish: number;
+  forumBearish: number;
   sectorBullish: number;
   sectorBearish: number;
   focusBullish: number;
@@ -123,6 +129,8 @@ export const DEFAULT_SENTIMENT_CONFIG: SentimentConfig = {
   thresholds: {
     newsNetScore: 2,
     newsMaxItems: 20,
+    forumNetScore: 1,
+    forumMaxItems: 20,
     sectorPctChg: 2,
     usConceptPctChg: 3,
     limitUpHot: 50,
@@ -142,6 +150,8 @@ export const DEFAULT_SENTIMENT_CONFIG: SentimentConfig = {
   scores: {
     newsBullish: 10,
     newsBearish: -10,
+    forumBullish: 8,
+    forumBearish: -8,
     sectorBullish: 8,
     sectorBearish: -8,
     focusBullish: 5,

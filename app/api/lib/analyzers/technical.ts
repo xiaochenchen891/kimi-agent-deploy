@@ -46,6 +46,10 @@ export interface TechnicalInput {
   bbPos: number;
   bias5: number;
   warnings?: WarningItem[];
+  /** 趋势研究技术面评分（0-100），传入后会按权重融合到技术面得分 */
+  trendResearchTechScore?: number;
+  /** 趋势研究评分融合权重，默认 30% */
+  trendResearchWeight?: number;
   // 以下字段已被移除，不再参与技术面评分：
   // - ret20d：长期涨幅对短线操作参考性弱，且未被使用
   // - bias20：与 bias5 高度相关，容易造成重复计分
@@ -359,12 +363,18 @@ export function analyzeTechnical(input: TechnicalInput): TechnicalAnalysis {
   const warningResult = scoreWarnings(warnings, scoring);
 
   const weights = scoring.dimensionWeights;
+  const trScore = input.trendResearchTechScore;
+  const trWeight = Math.max(0, Math.min(1, input.trendResearchWeight ?? 0.30));
+  const hasTrendResearch = trScore !== undefined && trWeight > 0;
+  const scale = hasTrendResearch ? 1 - trWeight : 1;
+
   const score = Math.round(
-    trendResult.score * weights.trend +
-      momentumResult.score * weights.momentum +
-      ooResult.score * weights.overboughtOversold +
-      vpResult.score * weights.volumePrice +
-      warningResult.score * weights.warnings,
+    trendResult.score * weights.trend * scale +
+      momentumResult.score * weights.momentum * scale +
+      ooResult.score * weights.overboughtOversold * scale +
+      vpResult.score * weights.volumePrice * scale +
+      warningResult.score * weights.warnings * scale +
+      (hasTrendResearch ? trScore * trWeight : 0),
   );
 
   // 趋势判断独立输出，用于展示和下游决策
@@ -373,12 +383,20 @@ export function analyzeTechnical(input: TechnicalInput): TechnicalAnalysis {
   else if (ma5 < ma10 && ma10 < ma20) trend = "down";
 
   const dimensions = [
-    { name: "趋势", weight: weights.trend, score: trendResult.score, evidence: trendResult.evidence },
-    { name: "动量", weight: weights.momentum, score: momentumResult.score, evidence: momentumResult.evidence },
-    { name: "超买超卖", weight: weights.overboughtOversold, score: ooResult.score, evidence: ooResult.evidence },
-    { name: "量价", weight: weights.volumePrice, score: vpResult.score, evidence: vpResult.evidence },
-    { name: "技术预警", weight: weights.warnings, score: warningResult.score, evidence: warningResult.evidence },
+    { name: "趋势", weight: weights.trend * scale, score: trendResult.score, evidence: trendResult.evidence },
+    { name: "动量", weight: weights.momentum * scale, score: momentumResult.score, evidence: momentumResult.evidence },
+    { name: "超买超卖", weight: weights.overboughtOversold * scale, score: ooResult.score, evidence: ooResult.evidence },
+    { name: "量价", weight: weights.volumePrice * scale, score: vpResult.score, evidence: vpResult.evidence },
+    { name: "技术预警", weight: weights.warnings * scale, score: warningResult.score, evidence: warningResult.evidence },
   ];
+  if (hasTrendResearch) {
+    dimensions.push({
+      name: "趋势研究",
+      weight: trWeight,
+      score: trScore,
+      evidence: `趋势模型技术面评分 ${trScore} 分`,
+    });
+  }
 
   const evidence = dimensions.map(
     (d) => `${d.name}（${Math.round(d.weight * 100)}%）${d.score}分：${d.evidence}`,

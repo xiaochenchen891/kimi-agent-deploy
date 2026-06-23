@@ -1,0 +1,447 @@
+/**
+ * 论坛/社交媒体舆情抓取
+ *
+ * 覆盖：东方财富股吧（稳定可用）、雪球（API 常被 WAF，已预留 Cookie 扩展）、
+ *       同花顺（页面多为 JS 渲染，做基础 HTML 解析兜底）。
+ *
+ * 每条帖子都会用情绪词库打上利好/利空/中性标签，供前端展示并纳入情绪面评分。
+ */
+
+import iconv from "iconv-lite";
+import { getDataSourceConfig } from "./config/data-source-config";
+import { countSentiment } from "./analyzers/sentiment";
+import { callTushare } from "./tushare";
+
+export type ForumPostSentiment = "bullish" | "bearish" | "neutral";
+
+export interface ForumPost {
+  source: string;
+  title: string;
+  hot?: string;
+  url?: string;
+  time?: string;
+  sentiment: ForumPostSentiment;
+  bull: number;
+  bear: number;
+}
+
+export function judgeForumPost(title: string): { sentiment: ForumPostSentiment; bull: number; bear: number } {
+  const { bull, bear } = countSentiment(title);
+  let sentiment: ForumPostSentiment = "neutral";
+  if (bull > bear) sentiment = "bullish";
+  else if (bear > bull) sentiment = "bearish";
+  return { sentiment, bull, bear };
+}
+
+async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 8000): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: ctrl.signal });
+    clearTimeout(timer);
+    return res;
+  } catch (e) {
+    clearTimeout(timer);
+    throw e;
+  }
+}
+
+// 东方财富股吧热帖（按阅读 + 评论排序）
+async function fetchEastmoneyGubaPosts(tsCode: string): Promise<ForumPost[]> {
+  const cfg = getDataSourceConfig().eastmoney;
+  const stockCode = tsCode.split(".")[0] || "";
+  if (!stockCode) return [];
+  try {
+    const res = await fetchWithTimeout(
+      cfg.gubaListUrl(stockCode),
+      { headers: { "User-Agent": cfg.userAgent, Referer: "https://guba.eastmoney.com/" } },
+      cfg.timeoutMs
+    );
+    if (!res.ok) return [];
+    const text = await res.text();
+    const m = text.match(/var article_list=({.*?});/s);
+    if (!m) return [];
+    const json = JSON.parse(m[1]);
+    const posts = (json.re || []).map((p: any) => ({
+      title: String(p.post_title || ""),
+      author: String(p.user_nickname || ""),
+      time: String(p.post_publish_time || ""),
+      clicks: Number(p.post_click_count) || 0,
+      comments: Number(p.post_comment_count) || 0,
+      id: String(p.post_id || ""),
+      barCode: String(p.stockbar_code || ""),
+    }));
+    posts.sort((a: any, b: any) => b.clicks + b.comments * 10 - (a.clicks + a.comments * 10));
+    return posts.slice(0, 5).map((p: any) => {
+      const judge = judgeForumPost(p.title);
+      return {
+        source: "东财股吧",
+        title: p.title.slice(0, 80),
+        hot: `${p.author || "股友"} · 阅${p.clicks} 评${p.comments}`,
+        url: p.id && p.barCode ? cfg.gubaNewsUrl(p.id, p.barCode) : "",
+        time: p.time,
+        ...judge,
+      };
+    });
+  } catch (e: any) {
+    console.warn(`[forum eastmoney] ${tsCode} 失败:`, e.message);
+    return [];
+  }
+}
+
+// 东方财富研报评级
+async function fetchEastmoneyReports(tsCode: string): Promise<ForumPost[]> {
+  const cfg = getDataSourceConfig().eastmoney;
+  const code = tsCode.split(".")[0] || "";
+  if (!code) return [];
+  const end = new Date();
+  const begin = new Date(end.getTime() - 365 * 86400000);
+  const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  try {
+    const res = await fetchWithTimeout(
+      cfg.reportListUrl(code, fmt(begin), fmt(end), 5),
+      { headers: { "User-Agent": cfg.userAgent, Referer: "https://data.eastmoney.com/" } },
+      cfg.timeoutMs
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as any;
+    const items = json?.data || [];
+    return items.slice(0, 5).map((item: any) => {
+      const title = `【${item.orgSName || "券商"}】${String(item.title || "").replace(/<[^>]+>/g, "")}`;
+      const rating = String(item.emRatingName || "");
+      let sentiment: ForumPostSentiment = "neutral";
+      let bull = 0;
+      let bear = 0;
+      if (/买入|增持|强烈推荐|推荐|优于大市|增持评级|买入评级/.test(rating)) {
+        sentiment = "bullish";
+        bull = 1;
+      } else if (/减持|卖出|回避|中性/.test(rating)) {
+        sentiment = rating.includes("中性") ? "neutral" : "bearish";
+        bear = rating.includes("中性") ? 0 : 1;
+      } else {
+        const judge = judgeForumPost(title);
+        sentiment = judge.sentiment;
+        bull = judge.bull;
+        bear = judge.bear;
+      }
+      return {
+        source: "东财研报",
+        title: title.slice(0, 100),
+        hot: `${rating || "研报"} · ${item.publishDate ? String(item.publishDate).slice(0, 10) : ""}`,
+        url: item.infoCode ? cfg.reportArticleUrl(String(item.infoCode)) : "",
+        time: item.publishDate ? String(item.publishDate).slice(0, 10) : undefined,
+        sentiment,
+        bull,
+        bear,
+      };
+    });
+  } catch (e: any) {
+    console.warn(`[forum eastmoney report] ${tsCode} 失败:`, e.message);
+    return [];
+  }
+}
+
+// 机构调研（东方财富 RPT_ORG_SURVEY）
+async function fetchOrgSurveys(tsCode: string): Promise<ForumPost[]> {
+  const cfg = getDataSourceConfig().eastmoney;
+  const code = tsCode.split(".")[0] || "";
+  if (!code) return [];
+  try {
+    const res = await fetchWithTimeout(
+      cfg.orgSurveyUrl(code, 3),
+      { headers: { "User-Agent": cfg.userAgent, Referer: "https://data.eastmoney.com/" } },
+      cfg.timeoutMs
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as any;
+    const items = json?.result?.data || [];
+    return items.slice(0, 3).map((item: any) => {
+      const receiveObj = String(item.RECEIVE_OBJECT || "投资者").slice(0, 30);
+      const way = String(item.RECEIVE_WAY_EXPLAIN || "调研").slice(0, 40);
+      const title = `【机构调研】${receiveObj}：${way}`;
+      const content = String(item.CONTENT || "").slice(0, 300);
+      const judge = judgeForumPost(`${title} ${content}`);
+      return {
+        source: "机构调研",
+        title: title.slice(0, 100),
+        hot: `${item.RECEIVE_TIME_EXPLAIN || ""} · ${item.SUM || 1}家机构`,
+        url: item.URL ? cfg.noticeDetailUrl(code, String(item.URL)) : "",
+        time: item.NOTICE_DATE ? String(item.NOTICE_DATE).slice(0, 10) : undefined,
+        ...judge,
+      };
+    });
+  } catch (e: any) {
+    console.warn(`[forum org survey] ${tsCode} 失败:`, e.message);
+    return [];
+  }
+}
+
+// 龙虎榜（Tushare top_list + top_inst）
+async function getRecentTradeDates(count: number): Promise<string[]> {
+  const end = new Date();
+  const begin = new Date(end.getTime() - count * 86400000);
+  const fmt = (d: Date) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  try {
+    const j = await callTushare("trade_cal", { exchange: "SSE", start_date: fmt(begin), end_date: fmt(end), is_open: "1" }, "cal_date,is_open");
+    return (j.data?.items || []).map((i: any[]) => String(i[0])).sort((a: string, b: string) => b.localeCompare(a));
+  } catch {
+    const dates: string[] = [];
+    const d = new Date();
+    while (dates.length < count) {
+      const dw = d.getDay();
+      if (dw >= 1 && dw <= 5) dates.push(fmt(d));
+      d.setDate(d.getDate() - 1);
+    }
+    return dates;
+  }
+}
+
+async function fetchDragonList(tsCode: string): Promise<ForumPost[]> {
+  const dates = await getRecentTradeDates(15);
+  for (const date of dates) {
+    try {
+      const listRes = await callTushare("top_list", { trade_date: date }, "");
+      const listItems = (listRes.data?.items || []).filter((row: any[]) => row[0] === tsCode);
+      if (listItems.length === 0) continue;
+      const reason = String(listItems[0][6] || "");
+      const instRes = await callTushare("top_inst", { trade_date: date }, "");
+      const instItems = (instRes.data?.items || []).filter((row: any[]) => row[1] === tsCode);
+      const netBuy = instItems.reduce((sum: number, row: any[]) => sum + (Number(row[7]) || 0), 0);
+      let sentiment: ForumPostSentiment = "neutral";
+      let bull = 0;
+      let bear = 0;
+      if (netBuy > 10000000) {
+        sentiment = "bullish";
+        bull = 1;
+      } else if (netBuy < -10000000) {
+        sentiment = "bearish";
+        bear = 1;
+      } else {
+        const judge = judgeForumPost(reason);
+        sentiment = judge.sentiment;
+        bull = judge.bull;
+        bear = judge.bear;
+      }
+      return [{
+        source: "龙虎榜",
+        title: `龙虎榜：${reason.slice(0, 60)}`,
+        hot: `${date} · 机构净买入 ${(netBuy / 10000).toFixed(0)} 万`,
+        url: `https://data.eastmoney.com/stock/lhb/${date}/${tsCode.split(".")[0]}.html`,
+        time: date,
+        sentiment,
+        bull,
+        bear,
+      }];
+    } catch (e: any) {
+      console.warn(`[forum dragon list] ${tsCode} ${date} 失败:`, e.message);
+    }
+  }
+  return [];
+}
+
+// 雪球讨论搜索（API 容易被 WAF，失败静默返回空，后续可通过 Cookie/代理增强）
+async function fetchXueqiuPosts(keyword: string): Promise<ForumPost[]> {
+  const cfg = getDataSourceConfig().xueqiu;
+  try {
+    const res = await fetchWithTimeout(
+      cfg.searchUrl(keyword),
+      {
+        headers: {
+          "User-Agent": cfg.userAgent,
+          Referer: cfg.referer,
+          ...(cfg.cookie ? { Cookie: cfg.cookie } : {}),
+        },
+      },
+      cfg.timeoutMs
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as any;
+    const list = json?.data?.list || json?.list || [];
+    return list.slice(0, cfg.count).map((item: any) => {
+      const title = String(item.title || item.description || "").replace(/<[^>]+>/g, "");
+      const id = String(item.id || "");
+      const userId = String(item.user_id || "");
+      return {
+        source: "雪球",
+        title: title.slice(0, 80),
+        hot: item.user ? `作者 ${item.user.screen_name}` : "热门讨论",
+        url: id ? `https://xueqiu.com/${userId || "u"}/${id}` : "",
+        time: item.created_at ? new Date(item.created_at).toISOString() : undefined,
+        ...judgeForumPost(title),
+      };
+    });
+  } catch (e: any) {
+    console.warn(`[forum xueqiu] ${keyword} 失败:`, e.message);
+    return [];
+  }
+}
+
+// 新浪财经股吧热帖（GB2312 编码，可直接解析帖子列表）
+async function fetchSinaGubaPosts(tsCode: string): Promise<ForumPost[]> {
+  const cfg = getDataSourceConfig().sinaGuba;
+  const code = tsCode.split(".")[0] || "";
+  if (!code) return [];
+  try {
+    const res = await fetchWithTimeout(
+      cfg.listUrl(code),
+      { headers: { "User-Agent": cfg.userAgent, Referer: cfg.referer } },
+      cfg.timeoutMs
+    );
+    const buf = await res.arrayBuffer();
+    const text = iconv.decode(Buffer.from(buf), "gb2312");
+    const posts: ForumPost[] = [];
+    const re = /<a\s+href="\/\?s=thread&tid=(\d+)&bid=(\d+)"[^>]*>([^<]{6,120})<\/a>/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) && posts.length < cfg.count) {
+      const title = m[3].trim();
+      if (!title || title.includes("stock_tip") || title.includes("我要为")) continue;
+      posts.push({
+        source: "新浪股吧",
+        title: title.slice(0, 80),
+        url: cfg.threadUrl(m[1], m[2]),
+        ...judgeForumPost(title),
+      });
+    }
+    return posts;
+  } catch (e: any) {
+    console.warn(`[forum sina guba] ${tsCode} 失败:`, e.message);
+    return [];
+  }
+}
+
+// 同花顺个股资讯页（GBK 编码，多为 JS 渲染，这里做基础 HTML 链接解析兜底）
+async function fetchTonghuashunPosts(name: string, tsCode: string): Promise<ForumPost[]> {
+  const cfg = getDataSourceConfig().tonghuashun;
+  const code = tsCode.split(".")[0] || "";
+  if (!code) return [];
+  try {
+    const res = await fetchWithTimeout(
+      cfg.newsUrl(code),
+      { headers: { "User-Agent": cfg.userAgent, Referer: cfg.referer } },
+      cfg.timeoutMs
+    );
+    const buf = await res.arrayBuffer();
+    const text = iconv.decode(Buffer.from(buf), "gbk");
+    const posts: ForumPost[] = [];
+    const re = /<a[^>]+href="([^"]+)"[^>]*>([^<]{10,120})<\/a>/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) && posts.length < cfg.count) {
+      const href = m[1].trim();
+      const rawTitle = m[2].trim().replace(/<[^>]+>/g, "");
+      if (!rawTitle.includes(name) && !rawTitle.includes(code)) continue;
+      const url = href.startsWith("http")
+        ? href
+        : `https://stockpage.10jqka.com.cn${href.startsWith("/") ? "" : "/"}${href}`;
+      posts.push({
+        source: "同花顺",
+        title: rawTitle.slice(0, 80),
+        url,
+        ...judgeForumPost(rawTitle),
+      });
+    }
+    return posts;
+  } catch (e: any) {
+    console.warn(`[forum tonghuashun] ${tsCode} 失败:`, e.message);
+    return [];
+  }
+}
+
+/**
+ * 聚合多论坛热门/最新话题。
+ * 雪球/同花顺若被反爬则自动降级，东财股吧作为主要稳定来源。
+ */
+// SearXNG 聚合搜索（雪球/同花顺/韭研公社等），失败静默降级
+async function fetchSearxNGPosts(name: string, tsCode: string): Promise<ForumPost[]> {
+  const cfg = getDataSourceConfig().searxng;
+  const code = tsCode.split(".")[0] || "";
+  const queries = [`${name} 雪球`, `${name} 同花顺`, `${name} 股吧`, `${code} 股票 讨论`];
+  const domainSourceMap: Record<string, string> = {
+    "xueqiu.com": "雪球",
+    "10jqka.com.cn": "同花顺",
+    "eastmoney.com": "东财",
+    "sina.com.cn": "新浪",
+    "jiuyangongshe.com": "韭研公社",
+    "cls.cn": "财联社",
+  };
+  const results: ForumPost[] = [];
+  const seen = new Set<string>();
+  for (const q of queries) {
+    try {
+      const res = await fetchWithTimeout(
+        cfg.searchUrl(q),
+        { headers: { Accept: "application/json" } },
+        cfg.timeoutMs
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as any;
+      for (const r of json?.results || []) {
+        const title = String(r.title || "").replace(/<[^>]+>/g, "");
+        const url = String(r.url || "");
+        if (!title || title.length < 8 || seen.has(url)) continue;
+        const host = String((r.parsed_url?.[1] || "")).toLowerCase();
+        let source = "";
+        for (const [domain, s] of Object.entries(domainSourceMap)) {
+          if (host.includes(domain)) {
+            source = s;
+            break;
+          }
+        }
+        if (!source) continue; // 只保留已知金融站点的结果
+        seen.add(url);
+        results.push({
+          source,
+          title: title.slice(0, 80),
+          url,
+          ...judgeForumPost(title),
+        });
+        if (results.length >= cfg.count) return results;
+      }
+    } catch (e: any) {
+      console.warn(`[forum searxng] ${q} 失败:`, e.message);
+    }
+  }
+  return results;
+}
+
+const SOURCE_PRIORITY: Record<string, number> = {
+  "东财研报": 400,
+  "机构调研": 300,
+  "龙虎榜": 200,
+  "东财股吧": 50,
+  "新浪股吧": 50,
+  "雪球": 40,
+  "同花顺": 35,
+  "韭研公社": 35,
+  "财联社": 35,
+};
+
+export async function fetchForumPosts(name: string, tsCode: string): Promise<ForumPost[]> {
+  const [eastmoneyGuba, eastmoneyReport, orgSurvey, dragonList, sinaGuba, xueqiu, tonghuashun, searxng] = await Promise.all([
+    fetchEastmoneyGubaPosts(tsCode),
+    fetchEastmoneyReports(tsCode),
+    fetchOrgSurveys(tsCode),
+    fetchDragonList(tsCode),
+    fetchSinaGubaPosts(tsCode),
+    fetchXueqiuPosts(name),
+    fetchTonghuashunPosts(name, tsCode),
+    fetchSearxNGPosts(name, tsCode),
+  ]);
+  const merged = [
+    ...eastmoneyGuba,
+    ...eastmoneyReport,
+    ...orgSurvey,
+    ...dragonList,
+    ...sinaGuba,
+    ...xueqiu,
+    ...tonghuashun,
+    ...searxng,
+  ];
+  // 按来源优先级 + 情绪词命中密度排序，高质量/高观点密度优先
+  merged.sort((a, b) => {
+    const prioA = (SOURCE_PRIORITY[a.source] || 0) + a.bull + a.bear;
+    const prioB = (SOURCE_PRIORITY[b.source] || 0) + b.bull + b.bear;
+    return prioB - prioA;
+  });
+  // 不截断总数：各抓取器内部已限制数量，前端按来源分组展示
+  return merged;
+}

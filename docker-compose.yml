@@ -50,5 +50,25 @@ services:
     depends_on:
       - mysql
 
+  searxng:
+    image: searxng/searxng:latest
+    container_name: kimi-searxng
+    restart: always
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - /home/admin/.openclaw/workspace/skills/searxng/config:/etc/searxng:ro
+      - searxng_data:/var/cache/searxng
+    environment:
+      - GRANIAN_HOST=0.0.0.0
+      - GRANIAN_PORT=8080
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+
 volumes:
   mysql_data:
+  searxng_data:

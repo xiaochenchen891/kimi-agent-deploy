@@ -35,9 +35,8 @@ describe("analyzeSentiment", () => {
     expect(result.score).toBeLessThan(45);
   });
 
-  it("returns neutral when no context", () => {
-    const result = analyzeSentiment({ ticker: "000001.SZ" });
-    expect(result.score).toBe(50);
+  it("throws when no context", () => {
+    expect(() => analyzeSentiment({ ticker: "000001.SZ" })).toThrow("缺少市场情绪数据");
   });
 
   it("respects custom sentiment config", () => {
@@ -67,7 +66,7 @@ describe("analyzeSentiment", () => {
   });
 
   it("boosts score when up/down ratio is high", () => {
-    const baseline = analyzeSentiment({ ticker: "000001.SZ" });
+    const baseline = analyzeSentiment({ ticker: "000001.SZ", marketContext: {} });
     const bullish = analyzeSentiment({
       ticker: "000001.SZ",
       marketContext: { upDownRatio: 3.0 },
@@ -77,7 +76,7 @@ describe("analyzeSentiment", () => {
   });
 
   it("drops score when up/down ratio is low", () => {
-    const baseline = analyzeSentiment({ ticker: "000001.SZ" });
+    const baseline = analyzeSentiment({ ticker: "000001.SZ", marketContext: {} });
     const bearish = analyzeSentiment({
       ticker: "000001.SZ",
       marketContext: { upDownRatio: 0.3 },
@@ -86,7 +85,7 @@ describe("analyzeSentiment", () => {
   });
 
   it("boosts score when yesterday limit-up stocks perform well", () => {
-    const baseline = analyzeSentiment({ ticker: "000001.SZ" });
+    const baseline = analyzeSentiment({ ticker: "000001.SZ", marketContext: {} });
     const bullish = analyzeSentiment({
       ticker: "000001.SZ",
       marketContext: { yesterdayLimitUpReturn: 4.5, yesterdayLimitUpCount: 10 },
@@ -96,7 +95,7 @@ describe("analyzeSentiment", () => {
   });
 
   it("ignores yesterday limit-up return when sample is too small", () => {
-    const baseline = analyzeSentiment({ ticker: "000001.SZ" });
+    const baseline = analyzeSentiment({ ticker: "000001.SZ", marketContext: {} });
     const smallSample = analyzeSentiment({
       ticker: "000001.SZ",
       marketContext: { yesterdayLimitUpReturn: 10, yesterdayLimitUpCount: 2 },
@@ -105,7 +104,7 @@ describe("analyzeSentiment", () => {
   });
 
   it("boosts score when mainline sectors are strong", () => {
-    const baseline = analyzeSentiment({ ticker: "000001.SZ" });
+    const baseline = analyzeSentiment({ ticker: "000001.SZ", marketContext: {} });
     const strongMainline = analyzeSentiment({
       ticker: "000001.SZ",
       marketContext: {
@@ -117,7 +116,7 @@ describe("analyzeSentiment", () => {
   });
 
   it("drops score when mainline sectors are weak", () => {
-    const baseline = analyzeSentiment({ ticker: "000001.SZ" });
+    const baseline = analyzeSentiment({ ticker: "000001.SZ", marketContext: {} });
     const weakMainline = analyzeSentiment({
       ticker: "000001.SZ",
       marketContext: {
@@ -125,5 +124,32 @@ describe("analyzeSentiment", () => {
       },
     });
     expect(weakMainline.score).toBeLessThan(baseline.score);
+  });
+
+  it("boosts score when forum posts are bullish", () => {
+    const baseline = analyzeSentiment({ ticker: "000001.SZ", marketContext: {} });
+    const bullishForum = analyzeSentiment({
+      ticker: "000001.SZ",
+      marketContext: {},
+      forumPosts: [
+        { title: "涨停突破，大利好" },
+        { title: "订单超预期，业绩爆发" },
+      ],
+    });
+    expect(bullishForum.score).toBeGreaterThan(baseline.score);
+    expect(bullishForum.evidence.some((e) => e.includes("论坛舆情"))).toBe(true);
+  });
+
+  it("drops score when forum posts are bearish", () => {
+    const baseline = analyzeSentiment({ ticker: "000001.SZ", marketContext: {} });
+    const bearishForum = analyzeSentiment({
+      ticker: "000001.SZ",
+      marketContext: {},
+      forumPosts: [
+        { title: "跌停跌破支撑，爆雷" },
+        { title: "减持套现，利空" },
+      ],
+    });
+    expect(bearishForum.score).toBeLessThan(baseline.score);
   });
 });

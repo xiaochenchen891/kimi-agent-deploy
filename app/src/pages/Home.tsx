@@ -6,14 +6,26 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Slider } from "@/components/ui/slider";
 import { Link } from "react-router-dom";
-import { TrendingUp, ArrowUp, ArrowDown, AlertTriangle, BarChart3, LayoutGrid, Wallet, Save, CalendarDays, Activity, Zap, Share2, Radio, LogOut, User, Trash2, Info, ChevronDown } from "lucide-react";
+import { TrendingUp, ArrowUp, ArrowDown, AlertTriangle, BarChart3, LayoutGrid, Wallet, Save, CalendarDays, Activity, Zap, Share2, Radio, LogOut, User, Trash2, Info, ChevronDown, MessageCircle } from "lucide-react";
 import { trpc } from "@/providers/trpc";
 import { useAuth } from "@/hooks/useAuth";
+import { useDebounce } from "@/hooks/useDebounce";
 import PriceChart from "@/components/PriceChart";
-import { DecisionPanel } from "@/components/decision-engine/DecisionPanel";
+import {
+  clampUserPct,
+  formatDate,
+  getRealToday,
+  isStaleDate,
+  encodeShareData,
+  buildSharePayload,
+  decodeShareData,
+  parseSharePayload,
+} from "@/lib/share-state";
 import { MarketSentimentPanel } from "@/components/MarketSentimentPanel";
+import { TrendResearchPanel } from "@/components/TrendResearchPanel";
 import { normalizeTicker, getLevelMultipliers } from "@/lib/ticker";
 import type { Stock, StockInput } from "@/types/stock";
+import type { ActionType, DecisionOutput } from "@/types/decision";
 import { countTrendDays } from "@/lib/indicators";
 import { createPlaceholderStock, recalcFromHistory } from "@/lib/risk";
 import { calcAlloc, calcAllocMax, normalizeAllocs, calcRiskAppetite } from "@/lib/allocation";
@@ -54,17 +66,154 @@ function RetBadge({ v }: { v: number }) {
   return <span className={`font-bold ${c}`}>{v > 0 ? "+" : ""}{v.toFixed(1)}%</span>;
 }
 
-function clampUserPct(n: number): number {
-  if (n === null || n === undefined || Number.isNaN(n)) return 0;
-  return Math.max(0, Math.min(100, n));
-}
-
 function inferInvestmentStyle(sector?: string): InvestmentStyle {
   const s = (sector || "").toLowerCase();
   if (/银行|保险|证券|地产|建筑|钢铁|煤炭|电力|公用|交通|公路|港口|航空/.test(s)) return "value";
   if (/半导体|芯片|AI|人工智能|算力|通信|计算机|电子|新能源|光伏|锂电|医药|生物|创新药|汽车|机器人|军工/.test(s)) return "growth";
   if (/互联网|软件|传媒|游戏|电商|云计算|大数据|区块链|金融科技/.test(s)) return "technical";
   return "balanced";
+}
+
+interface ActionHint {
+  icon: string;
+  text: string;
+  colorClass: string;
+  bgClass: string;
+}
+
+function getStockActionHint(decision?: DecisionOutput | null): ActionHint {
+  // 所有卡片统一读取 AI 投资决策引擎结果，与趋势研究、仓位建议同源
+  if (!decision) {
+    return { icon: "⏳", text: "分析中...", colorClass: "text-gray-500", bgClass: "bg-gray-50" };
+  }
+  const map: Record<ActionType, ActionHint> = {
+    strong_buy: { icon: "✅", text: decision.finalActionLabel || "信号强烈，积极加仓", colorClass: "text-red-600", bgClass: "bg-red-50" },
+    buy: { icon: "✅", text: decision.finalActionLabel || "建议加仓", colorClass: "text-red-600", bgClass: "bg-red-50" },
+    hold: { icon: "📊", text: decision.finalActionLabel || "持有观望", colorClass: "text-blue-600", bgClass: "bg-blue-50" },
+    reduce: { icon: "❗", text: decision.finalActionLabel || "考虑减仓", colorClass: "text-orange-600", bgClass: "bg-orange-50" },
+    sell: { icon: "❗", text: decision.finalActionLabel || "建议清仓", colorClass: "text-emerald-600", bgClass: "bg-emerald-50" },
+  };
+  return map[decision.finalAction];
+}
+
+interface DecisionInputContext {
+  selectedTicker: string;
+  priceHistory: Record<string, number[]>;
+  volumeHistory: Record<string, number[]>;
+  realtimeData?: Record<string, { price: number }>;
+  marketSentiment?: any;
+  newsSentiment?: { announcements: any[]; majorNews: any[]; hotNews: any[]; topicNews?: any[]; forumPosts?: any[] };
+  fundamentalData?: { analysis?: { score: number; growthScore: number; qualityScore: number; valueScore: number; evidence: string[] } };
+  trendResearchScores?: Record<string, { techScore: number; trend: "up" | "down" | "sideways" }>;
+  userPcts: number[];
+  totalUser: number;
+  currentDate: Date;
+}
+
+function buildSingleDecisionInput(
+  stock: Stock,
+  idx: number,
+  ctx: DecisionInputContext
+): any | null {
+  const rawPrices = ctx.priceHistory[stock.ticker] || [];
+  const rawVols = ctx.volumeHistory[stock.ticker] || [];
+  if (rawPrices.length < 30 || rawVols.length < 30) return null;
+
+  const rt = ctx.realtimeData?.[stock.ticker];
+  const currentClose = rt && rt.price > 0 ? rt.price : stock.close;
+
+  const marketContext = ctx.marketSentiment
+    ? {
+        topGainers: ctx.marketSentiment.topGainers,
+        topLosers: ctx.marketSentiment.topLosers,
+        focusSectors: ctx.marketSentiment.focusSectors,
+        stockIndustry: ctx.marketSentiment.stockIndustry,
+        stockSectorContext: ctx.marketSentiment.stockSectorContext,
+        sectorDistribution: ctx.marketSentiment.sectorDistribution,
+        limitUpStats: ctx.marketSentiment.limitUpStats,
+        ultraLimitUpList: ctx.marketSentiment.ultraLimitUpList,
+        usStockConcepts: ctx.marketSentiment.usStockConcepts,
+      }
+    : undefined;
+
+  const isSelected = stock.ticker === ctx.selectedTicker;
+  const newsContext = isSelected && ctx.newsSentiment
+    ? {
+        announcements: ctx.newsSentiment.announcements,
+        majorNews: ctx.newsSentiment.majorNews,
+        hotNews: ctx.newsSentiment.hotNews,
+        topicNews: ctx.newsSentiment.topicNews,
+        forumPosts: ctx.newsSentiment.forumPosts,
+      }
+    : undefined;
+
+  const riskContext = {
+    riskScore: stock.riskScore,
+    warnings: stock.warnings ?? [],
+    totalPositionPct: ctx.totalUser,
+    maxTotalPositionPct: DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct,
+    stopLossPrice: stock.stopLoss,
+    dim: stock.dim,
+    signals: stock.signals,
+    riskFactors: stock.riskFactors,
+    predScore: stock.predScore,
+    entryZone: stock.entryZone,
+  };
+
+  const dataQuality = checkDataQuality({
+    ticker: stock.ticker,
+    prices: rawPrices,
+    volumes: rawVols,
+    close: currentClose,
+    ret1d: stock.ret1d,
+    sourceCount: 1,
+    todayStr: formatDate(ctx.currentDate),
+  });
+
+  return {
+    ticker: stock.ticker,
+    name: stock.name,
+    sector: stock.sector,
+    prices: rawPrices.slice(-30),
+    volumes: rawVols.slice(-30),
+    close: currentClose,
+    rsi: stock.rsi,
+    macd: stock.macd,
+    macdDea: stock.macdDea,
+    macdHist: stock.macdHist,
+    macdCross: stock.macdCross,
+    kdjK: stock.kdjK,
+    kdjD: stock.kdjD,
+    kdjJ: stock.kdjJ,
+    kdjCross: stock.kdjCross,
+    obv: stock.obv,
+    obvMa5: stock.obvMa5,
+    obvMa10: stock.obvMa10,
+    pdi: stock.pdi,
+    mdi: stock.mdi,
+    adx: stock.adx,
+    ma5: stock.ma5,
+    ma10: stock.ma10,
+    ma20: stock.ma20,
+    volRatio: stock.volRatio,
+    ret1d: stock.ret1d,
+    ret5d: stock.ret5d,
+    bbPos: stock.bbPos,
+    bias5: stock.bias5,
+    userPositionPct: clampUserPct(ctx.userPcts[idx] ?? 0),
+    style: inferInvestmentStyle(stock.sector),
+    trendResearchTechScore: ctx.trendResearchScores?.[stock.ticker]?.techScore,
+    marketContext,
+    newsContext,
+    fundamentalAnalysis: isSelected ? ctx.fundamentalData?.analysis : undefined,
+    riskContext,
+    dataAvailability: {
+      sentiment: !!ctx.marketSentiment,
+      fundamental: !!ctx.fundamentalData?.analysis,
+    },
+    dataQuality,
+    marketStress: ctx.marketSentiment?.marketStress,
+  };
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -74,9 +223,7 @@ function inferInvestmentStyle(sector?: string): InvestmentStyle {
 // ═══════════════════════════════════════════════════════════
 //  Date & Trading Day Helpers
 // ═══════════════════════════════════════════════════════════
-function formatDate(d: Date): string { return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; }
 function formatShort(d: Date): string { return `${d.getMonth()+1}/${d.getDate()}`; }
-function addDays(d: Date, days: number): Date { const nd = new Date(d); nd.setDate(nd.getDate()+days); return nd; }
 function getDayOfWeek(d: Date): string { const days=["周日","周一","周二","周三","周四","周五","周六"]; return days[d.getDay()]; }
 export default function Home() {
   const [activeTab, setActiveTab] = useState("detail");
@@ -112,19 +259,6 @@ export default function Home() {
   }, [isAuthenticated]);
 
   // === Date Management: use REAL today, fallback to stored/URL ===
-  const getRealToday = (): Date => {
-    const now = new Date();
-    // If weekend, use previous Friday
-    const day = now.getDay();
-    if (day === 0) return addDays(now, -2); // Sunday → Friday
-    if (day === 6) return addDays(now, -1); // Saturday → Friday
-    return now;
-  };
-  function isStaleDate(d: Date): boolean {
-    const today = getRealToday();
-    const diffDays = (today.getTime() - d.getTime()) / 86400000;
-    return Math.abs(diffDays) > 2;
-  }
 
   // Helper: validate date is not stale (>7 days old)
   // Hard clear any stale date from localStorage on first load
@@ -299,14 +433,19 @@ export default function Home() {
     }));
   });
 
-  const { data: dailyHistory } = trpc.stock.getDailyHistory.useQuery(
+  const { data: dailyHistory, refetch: refetchDailyHistory } = trpc.stock.getDailyHistory.useQuery(
     { tickers: stockData.map((s) => s.ticker), days: 90 },
-    { enabled: stockData.length > 0 }
+    { enabled: stockData.length > 0, refetchInterval: 60 * 1000 }
   );
 
-  const { data: marketSentiment } = trpc.stock.getMarketSentiment.useQuery(
+  const { data: marketSentiment, refetch: refetchMarketSentiment } = trpc.stock.getMarketSentiment.useQuery(
     { focusKeywords },
-    { enabled: stockData.length > 0, staleTime: 5 * 60 * 1000 }
+    { enabled: stockData.length > 0, staleTime: 5 * 60 * 1000, refetchInterval: 60 * 1000 }
+  );
+
+  const { data: trendResearchScores } = trpc.stock.getTrendResearchScores.useQuery(
+    { tickers: stockData.map((s) => s.ticker) },
+    { enabled: stockData.length > 0, staleTime: 5 * 60 * 1000, refetchInterval: 60 * 1000 }
   );
 
   const {
@@ -314,7 +453,7 @@ export default function Home() {
     refetch: refetchRealtimeQuotes,
   } = trpc.stock.getRealtimeQuotes.useQuery(
     { tickers: stockData.map(s => s.ticker) },
-    { enabled: false }
+    { enabled: stockData.length > 0, refetchInterval: 30 * 1000 }
   );
 
   // Sync DB stocks on first load: if user has saved stocks in DB, ensure they exist in local state
@@ -465,6 +604,8 @@ export default function Home() {
     const newPcts = [...userPcts, 0];
     setStockData([...stockData, newStock]);
     setUserPcts(newPcts);
+    // 立即持久化，避免刷新后 localStorage 用默认平均分配覆盖新股的 0%
+    try { localStorage.setItem("position_pcts", JSON.stringify(newPcts)); } catch { /* ignore */ }
     // 新添加的股票不生成模拟价格，等待 getDailyHistory 用真实日线填充后 recalcFromHistory 会自动计算
     setNewTicker(""); setNewName(""); setShowAddStock(false);
     // Sync to DB
@@ -510,70 +651,82 @@ export default function Home() {
     } catch { /* */ }
     return defaultPcts;
   });
-  // 任何来源（localStorage / URL / DB）的仓位都可能包含越界/NaN，统一兜底
-  const safeUserPcts = useMemo(() => userPcts.map(clampUserPct), [userPcts]);
+  // 任何来源（localStorage / URL / DB）的仓位都可能包含越界/NaN/长度不匹配，统一兜底
+  const safeUserPcts = useMemo(() => {
+    const clamped = (userPcts || []).map(clampUserPct);
+    if (clamped.length === stockData.length) return clamped;
+    if (clamped.length < stockData.length) {
+      // 长度不足时，新增股票默认 0%，避免被错误地平均分配后触发减仓建议
+      return [...clamped, ...Array(stockData.length - clamped.length).fill(0)];
+    }
+    return clamped.slice(0, stockData.length);
+  }, [userPcts, stockData]);
 
   const [saved, setSaved] = useState(false);
   const [shareUrl, setShareUrl] = useState("");
 
+  const createShareLink = trpc.share.createShareLink.useMutation();
+
   // === Share / Sync: encode all state into URL ===
   // Always use REAL today for date, not potentially stale state
   function exportAllData(): string {
-    const payload = {
-      d: formatDate(getRealToday()),   // always use REAL today!
-      sd: stockData,                   // stock data (recalced from latest prices)
-      ph: priceHistory,                // price history
-      vh: volumeHistory,               // volume history
-      up: userPcts,                    // user position %
-      v: 2,                            // version
-    };
-    const json = JSON.stringify(payload);
-    const bytes = new TextEncoder().encode(json);
-    const bin = String.fromCharCode(...bytes);
-    return btoa(bin);
+    return encodeShareData(
+      buildSharePayload({
+        date: getRealToday(),
+        stockData,
+        priceHistory,
+        volumeHistory,
+        userPcts,
+      })
+    );
   }
 
-  function importAllData(b64: string): boolean {
-    try {
-      const bin = atob(b64);
-      const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
-      const json = new TextDecoder().decode(bytes);
-      const data = JSON.parse(json);
-      if (data.v !== 2) return false;
-      if (data.d) {
-        const urlDate = new Date(data.d);
-        // Reject stale dates, use real today instead + clean URL
-        if (!isStaleDate(urlDate)) {
-          setCurrentDate(urlDate);
-        } else {
-          setCurrentDate(getRealToday());
-          // Clean stale data from URL bar
-          try {
-            const cleanUrl = new URL(window.location.href);
-            cleanUrl.searchParams.delete("data");
-            window.history.replaceState({}, "", cleanUrl.toString());
-          } catch { /* */ }
-        }
+  function importAllData(raw: string): boolean {
+    const json = decodeShareData(raw);
+    if (!json) return false;
+    const data = parseSharePayload(json);
+    if (!data) return false;
+    if (data.d) {
+      const urlDate = new Date(data.d);
+      // Reject stale dates, use real today instead + clean URL
+      if (!isStaleDate(urlDate)) {
+        setCurrentDate(urlDate);
+      } else {
+        setCurrentDate(getRealToday());
+        // Clean stale data from URL bar
+        try {
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.delete("data");
+          window.history.replaceState({}, "", cleanUrl.toString());
+        } catch { /* */ }
       }
-      if (data.sd) setStockData(data.sd);
-      if (data.ph) setPriceHistory(data.ph);
-      if (data.vh) setVolumeHistory(data.vh);
-      if (data.up && Array.isArray(data.up) && data.up.length > 0) {
-        setUserPcts(data.up.map(clampUserPct));
-        setSaved(true);
-      }
-      return true;
-    } catch { return false; }
+    }
+    if (data.sd) setStockData(data.sd);
+    if (data.ph) setPriceHistory(data.ph);
+    if (data.vh) setVolumeHistory(data.vh);
+    if (data.up && Array.isArray(data.up) && data.up.length > 0) {
+      setUserPcts(data.up.map(clampUserPct));
+      setSaved(true);
+    }
+    return true;
   }
 
-  function generateShareUrl(): string {
+  async function generateShareUrl(): Promise<string> {
     if (typeof window === "undefined") return "";
     const data = exportAllData();
-    const url = new URL(window.location.href);
-    url.searchParams.set("data", data);
-    // Clean up old pcts param if exists
-    url.searchParams.delete("pcts");
-    return url.toString();
+    try {
+      const { token } = await createShareLink.mutateAsync({ data });
+      const url = new URL(window.location.origin);
+      url.hash = `#/s/${token}`;
+      return url.toString();
+    } catch (e) {
+      console.error("[share] create short link failed, fallback to long URL", e);
+      // Fallback to long URL if backend is unavailable
+      const url = new URL(window.location.href);
+      url.searchParams.set("data", data);
+      url.searchParams.delete("pcts");
+      return url.toString();
+    }
   }
 
   // === Load data on mount: URL.data > URL.pcts > localStorage ===
@@ -615,7 +768,13 @@ export default function Home() {
         const def = Math.floor(100 / stockData.length);
         return Array(stockData.length).fill(def);
       }
-      if (prev.length === 0) return current.slice(0, stockData.length);
+      if (prev.length === 0) {
+        // current 可能长度不足（例如从空列表恢复到有股票），补 0 而不是截断
+        if (current.length < stockData.length) {
+          return [...current, ...Array(stockData.length - current.length).fill(0)];
+        }
+        return current.slice(0, stockData.length);
+      }
       const orderChanged =
         prev.length !== stockData.length ||
         prev.some((s, i) => s.ticker !== stockData[i]?.ticker);
@@ -636,6 +795,7 @@ export default function Home() {
 
   // === Real-time Intraday Data ===
   const [realtimeData, setRealtimeData] = useState<Record<string, { price: number; change: number; changePct: number; open: number; high: number; low: number; prevClose: number; volume: number; time: string }>>({});
+  const [stockDecisions, setStockDecisions] = useState<Record<string, DecisionOutput>>({});
   const [expandedSignals, setExpandedSignals] = useState<Set<string>>(new Set());
   const [expandedTechnicalPanel, setExpandedTechnicalPanel] = useState(true);
 
@@ -688,6 +848,17 @@ export default function Home() {
     return recalcFromHistory(base, prices, vols, { highs, lows });
   }, [stockData, selectedTicker, priceHistory, volumeHistory, highHistory, lowHistory]);
 
+  // 用纯历史日线重新计算所有可见股票的指标，用于批量 AI 决策输入，避免实时行情每次轮询都触发重新决策
+  const stableDisplayStocks = useMemo(() => {
+    return stockData.map((s) => {
+      const prices = priceHistory[s.ticker] || [s.close];
+      const vols = volumeHistory[s.ticker] || [];
+      const highs = highHistory[s.ticker];
+      const lows = lowHistory[s.ticker];
+      return recalcFromHistory(s, prices, vols, { highs, lows });
+    });
+  }, [stockData, priceHistory, volumeHistory, highHistory, lowHistory]);
+
   useEffect(() => {
     console.log("[Home] stableSelectedStock", {
       selectedTicker,
@@ -697,170 +868,73 @@ export default function Home() {
     });
   }, [stableSelectedStock, selectedTicker, priceHistory]);
 
-  const { data: newsSentiment } = trpc.stock.getNewsSentiment.useQuery(
+  const { data: newsSentiment, refetch: refetchNewsSentiment } = trpc.stock.getNewsSentiment.useQuery(
     { ticker: selectedTicker ?? "", name: stableSelectedStock?.name },
-    { enabled: !!selectedTicker, staleTime: 5 * 60 * 1000 }
+    { enabled: !!selectedTicker, staleTime: 5 * 60 * 1000, refetchInterval: 60 * 1000 }
   );
 
-  const { data: fundamentalData } = trpc.fundamental.getFundamental.useQuery(
+  const { data: fundamentalData, refetch: refetchFundamental } = trpc.fundamental.getFundamental.useQuery(
     { ticker: selectedTicker ?? "" },
-    { enabled: !!selectedTicker, staleTime: 5 * 60 * 1000 }
+    { enabled: !!selectedTicker, staleTime: 5 * 60 * 1000, refetchInterval: 5 * 60 * 1000 }
   );
 
-  const decisionInput = useMemo(() => {
-    if (!stableSelectedStock || stableSelectedStock.isPlaceholder) return null;
-    const rawPrices = priceHistory[stableSelectedStock.ticker] || [];
-    const rawVols = volumeHistory[stableSelectedStock.ticker] || [];
-    if (rawPrices.length < 30 || rawVols.length < 30) return null;
-    const stockIdx = stockData.findIndex(s => s.ticker === stableSelectedStock.ticker);
-    const userPct = clampUserPct(userPcts[stockIdx] ?? 0);
-
-    const marketContext = marketSentiment
-      ? {
-          topGainers: marketSentiment.topGainers,
-          topLosers: marketSentiment.topLosers,
-          focusSectors: marketSentiment.focusSectors,
-          stockIndustry: marketSentiment.stockIndustry,
-          stockSectorContext: marketSentiment.stockSectorContext,
-          sectorDistribution: marketSentiment.sectorDistribution,
-          limitUpStats: marketSentiment.limitUpStats,
-          ultraLimitUpList: marketSentiment.ultraLimitUpList,
-          usStockConcepts: marketSentiment.usStockConcepts,
-        }
-      : undefined;
-
-    const newsContext = newsSentiment
-      ? {
-          announcements: newsSentiment.announcements,
-          majorNews: newsSentiment.majorNews,
-          hotNews: newsSentiment.hotNews,
-          topicNews: newsSentiment.topicNews,
-        }
-      : undefined;
-
-    const riskContext = {
-      riskScore: stableSelectedStock.riskScore,
-      warnings: stableSelectedStock.warnings ?? [],
-      totalPositionPct: totalUser,
-      maxTotalPositionPct: DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct,
-      stopLossPrice: stableSelectedStock.stopLoss,
-      dim: stableSelectedStock.dim,
-      signals: stableSelectedStock.signals,
-      riskFactors: stableSelectedStock.riskFactors,
-      predScore: stableSelectedStock.predScore,
-      entryZone: stableSelectedStock.entryZone,
+  const decisionsInput = useMemo(() => {
+    const ctx: DecisionInputContext = {
+      selectedTicker: selectedTicker ?? "",
+      priceHistory,
+      volumeHistory,
+      marketSentiment,
+      newsSentiment,
+      fundamentalData,
+      trendResearchScores,
+      userPcts,
+      totalUser,
+      currentDate,
     };
-
-    const dataQuality = checkDataQuality({
-      ticker: stableSelectedStock.ticker,
-      prices: rawPrices,
-      volumes: rawVols,
-      close: stableSelectedStock.close,
-      ret1d: stableSelectedStock.ret1d,
-      sourceCount: 1,
-      todayStr: formatDate(currentDate),
+    const inputs: any[] = [];
+    stableDisplayStocks.forEach((s, i) => {
+      if (s.isPlaceholder) return;
+      const input = buildSingleDecisionInput(s, i, ctx);
+      if (input) inputs.push(input);
     });
-
-    return {
-      ticker: stableSelectedStock.ticker,
-      name: stableSelectedStock.name,
-      sector: stableSelectedStock.sector,
-      prices: rawPrices.slice(-30),
-      volumes: rawVols.slice(-30),
-      close: stableSelectedStock.close,
-      rsi: stableSelectedStock.rsi,
-      macd: stableSelectedStock.macd,
-      macdDea: stableSelectedStock.macdDea,
-      macdHist: stableSelectedStock.macdHist,
-      macdCross: stableSelectedStock.macdCross,
-      kdjK: stableSelectedStock.kdjK,
-      kdjD: stableSelectedStock.kdjD,
-      kdjJ: stableSelectedStock.kdjJ,
-      kdjCross: stableSelectedStock.kdjCross,
-      obv: stableSelectedStock.obv,
-      obvMa5: stableSelectedStock.obvMa5,
-      obvMa10: stableSelectedStock.obvMa10,
-      pdi: stableSelectedStock.pdi,
-      mdi: stableSelectedStock.mdi,
-      adx: stableSelectedStock.adx,
-      ma5: stableSelectedStock.ma5,
-      ma10: stableSelectedStock.ma10,
-      ma20: stableSelectedStock.ma20,
-      volRatio: stableSelectedStock.volRatio,
-      ret1d: stableSelectedStock.ret1d,
-      ret5d: stableSelectedStock.ret5d,
-      bbPos: stableSelectedStock.bbPos,
-      bias5: stableSelectedStock.bias5,
-      userPositionPct: userPct,
-      style: inferInvestmentStyle(stableSelectedStock.sector),
-      marketContext,
-      newsContext,
-      fundamentalAnalysis: fundamentalData?.analysis,
-      riskContext,
-      dataAvailability: {
-        sentiment: !!marketSentiment,
-        fundamental: !!fundamentalData?.analysis,
-      },
-      dataQuality,
-      marketStress: marketSentiment?.marketStress,
-    };
+    return inputs.length > 0 ? inputs : null;
   }, [
-    stableSelectedStock,
-    stockData,
-    userPcts,
+    stableDisplayStocks,
     priceHistory,
     volumeHistory,
     marketSentiment,
     newsSentiment,
     fundamentalData,
+    trendResearchScores,
+    userPcts,
     totalUser,
     currentDate,
+    selectedTicker,
   ]);
 
+  const debouncedDecisionsInput = useDebounce(decisionsInput, 1000);
+
   const {
-    data: stockDecision,
-    isPending: stockDecisionLoading,
-    error: stockDecisionError,
-    mutate: analyzeStockDecision,
-  } = trpc.ai.analyzeStockDecision.useMutation({
-    retry: 3,
-    onSuccess: (data, variables) => {
-      console.log("[Home] analyzeStockDecision success", {
-        ticker: variables.ticker,
-        action: data.action,
-        finalAction: data.finalAction,
-        score: data.compositeScore,
-      });
-    },
-    onError: (err, variables) => {
-      console.error("[Home] analyzeStockDecision error", {
-        ticker: variables.ticker,
-        message: err.message,
-        data: err.data,
-        shape: err.shape,
-      });
-    },
-  });
-
-  useEffect(() => {
-    console.log("[Home] decisionInput changed", {
-      isNull: !decisionInput,
-      ticker: decisionInput?.ticker,
-      priceLen: decisionInput?.prices?.length,
-      volLen: decisionInput?.volumes?.length,
-    });
-    if (decisionInput) {
-      analyzeStockDecision(decisionInput);
+    data: batchDecisionData,
+    isFetching: stockDecisionsLoading,
+    error: stockDecisionsError,
+  } = trpc.ai.analyzeStockDecisions.useQuery(
+    debouncedDecisionsInput ?? [],
+    {
+      enabled: !!debouncedDecisionsInput && debouncedDecisionsInput.length > 0,
+      retry: 2,
+      staleTime: 5 * 60 * 1000,
     }
-  }, [decisionInput, analyzeStockDecision]);
+  );
 
   useEffect(() => {
-    console.log("[Home] stockDecision state", {
-      loading: stockDecisionLoading,
-      hasData: !!stockDecision,
-      error: stockDecisionError?.message,
+    if (!batchDecisionData) return;
+    console.log("[Home] analyzeStockDecisions success", {
+      successCount: Object.keys(batchDecisionData.results).length,
+      errorCount: Object.keys(batchDecisionData.errors).length,
     });
-  }, [stockDecisionLoading, stockDecision, stockDecisionError]);
+    setStockDecisions(prev => ({ ...prev, ...batchDecisionData.results }));
+  }, [batchDecisionData]);
 
   const [interpretationRequested, setInterpretationRequested] = useState(false);
   const {
@@ -869,11 +943,13 @@ export default function Home() {
     mutate: generateInterpretation,
   } = trpc.ai.generateStockInterpretation.useMutation();
 
+  const selectedStockDecision = selectedTicker ? stockDecisions[selectedTicker] : null;
+
   useEffect(() => {
-    if (interpretationRequested && stockDecision) {
-      generateInterpretation(stockDecision);
+    if (interpretationRequested && selectedStockDecision) {
+      generateInterpretation(selectedStockDecision);
     }
-  }, [interpretationRequested, stockDecision, generateInterpretation]);
+  }, [interpretationRequested, selectedStockDecision, generateInterpretation]);
 
   const fetchRealtime = async () => {
     // Sync date to today before fetching
@@ -881,6 +957,13 @@ export default function Home() {
     const todayStr = formatDate(today);
     setCurrentDate(today);
     localStorage.setItem("current_date", todayStr);
+
+    // 同步刷新技术面/消息面/基本面数据，保证投资决策基于最新信息
+    await Promise.allSettled([
+      refetchDailyHistory(),
+      refetchMarketSentiment(),
+      ...(selectedTicker ? [refetchNewsSentiment(), refetchFundamental()] : []),
+    ]);
 
     const result = await refetchRealtimeQuotes();
     const newData = result.data;
@@ -972,9 +1055,10 @@ export default function Home() {
                 </div>
               )}
               <button
-                onClick={() => {
+                disabled={createShareLink.isPending}
+                onClick={async () => {
                   try {
-                    const url = generateShareUrl();
+                    const url = await generateShareUrl();
                     if (url) {
                       navigator.clipboard?.writeText(url);
                       setShareUrl(url);
@@ -984,9 +1068,9 @@ export default function Home() {
                     }
                   } catch { /* ignore */ }
                 }}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-bold transition flex items-center gap-2"
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-sm font-bold transition flex items-center gap-2"
               >
-                <Share2 className="w-4 h-4"/> 生成分享链接
+                <Share2 className="w-4 h-4"/> {createShareLink.isPending ? "生成中..." : "生成分享链接"}
               </button>
             </div>
           </div>
@@ -1053,7 +1137,11 @@ export default function Home() {
             <CardContent className="p-3">
               <div className="text-xs text-emerald-600 font-bold">你的仓位</div>
               <div className="text-2xl font-black text-emerald-700">{totalUser}%</div>
-              <div className="text-xs text-muted-foreground">{totalUser === 100 ? "满仓" : totalUser > 100 ? "超仓！" : `余${100-totalUser}%`}</div>
+              <div className="text-xs text-muted-foreground">{
+                totalUser >= DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct
+                  ? (totalUser > DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct ? "超仓！" : "达到上限")
+                  : `余${DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct - totalUser}%`
+              }</div>
             </CardContent>
           </Card>
         </div>
@@ -1081,11 +1169,126 @@ export default function Home() {
           </CardContent>
         </Card>
 
+
+        {/* Real-time Refresh Bar */}
+        <Card className="border-2 border-emerald-300">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <div className="flex items-center gap-2">
+                <Radio className={`w-5 h-5 ${rtLoading ? "text-emerald-400 animate-pulse" : "text-emerald-600"}`} />
+                <span className="font-bold text-sm">盘中实时行情</span>
+                {rtLastUpdate && <Badge variant="outline" className="text-xs">最后更新 {rtLastUpdate}</Badge>}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setShowAddStock(!showAddStock)}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-bold transition flex items-center gap-2"
+                >
+                  + 新增股票
+                </button>
+                <button
+                  onClick={fetchRealtime}
+                  disabled={rtLoading}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-400 text-white rounded-lg text-sm font-bold transition flex items-center gap-2"
+                >
+                  <Activity className="w-4 h-4" /> {rtLoading ? "刷新中..." : "刷新实时行情"}
+                </button>
+
+              </div>
+            </div>
+            {showAddStock && (
+              <div className="mt-3 p-3 bg-blue-50 border-2 border-blue-300 rounded-lg flex gap-2 flex-wrap items-end">
+                <div className="flex-1 min-w-[120px]">
+                  <label className="text-xs font-bold text-blue-700 block mb-1">股票代码</label>
+                  <input type="text" value={newTicker} onChange={e => setNewTicker(e.target.value.toUpperCase())} placeholder="如: 600519.SH" className="w-full px-2 py-1 border rounded text-sm" />
+                </div>
+                <div className="flex-1 min-w-[100px]">
+                  <label className="text-xs font-bold text-blue-700 block mb-1">股票名称</label>
+                  <input type="text" value={newName} onChange={e => setNewName(e.target.value)} placeholder="如: 贵州茅台" className="w-full px-2 py-1 border rounded text-sm" />
+                </div>
+                <button onClick={addStock} className="px-4 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-sm font-bold">确认添加</button>
+                <button onClick={() => setShowAddStock(false)} className="px-3 py-1 bg-gray-400 hover:bg-gray-500 text-white rounded text-sm">取消</button>
+              </div>
+            )}
+            <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-2">
+              {displayStocks.map((s) => {
+                const rt = realtimeData[s.ticker];
+                const hasRt = !!rt;
+                const isUp = hasRt && rt.changePct > 0;
+                const isDown = hasRt && rt.changePct < 0;
+                const support = s.support ?? s.ma10 * 0.98;
+                const resistance = s.resistance ?? s.ma5 * 1.02;
+                const isSelected = selectedTicker === s.ticker;
+                // 以统一的 AI 仓位评分 diff 作为主要提示依据，与仓位调整 tab 同源
+                const hint = getStockActionHint(stockDecisions[s.ticker]);
+                return (
+                  <div
+                    key={s.ticker}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setSelectedTicker(s.ticker)}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setSelectedTicker(s.ticker); }}
+                    className={`relative p-3 rounded-lg border-2 cursor-pointer transition hover:shadow-md ${
+                      isSelected
+                        ? "ring-2 ring-blue-500 border-blue-400 bg-blue-50/60"
+                        : isUp
+                        ? "border-red-200 bg-red-50 hover:border-red-300"
+                        : isDown
+                        ? "border-emerald-200 bg-emerald-50 hover:border-emerald-300"
+                        : "border-gray-200 bg-gray-50 hover:border-gray-300"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-1">
+                      <div className="font-bold text-sm truncate">{s.name}</div>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (confirm(`确定删除 ${s.name}(${s.ticker}) 吗？`)) {
+                            setStockData(prev => prev.filter(x => x.ticker !== s.ticker));
+                            removeStockFromDb(s.ticker);
+                            if (selectedTicker === s.ticker) setSelectedTicker(null);
+                          }
+                        }}
+                        className="text-gray-400 hover:text-red-600 hover:bg-red-50 p-1 rounded transition"
+                        title="删除该股票"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className={`font-black ${hasRt ? "text-lg" : "text-base text-muted-foreground"}`}>
+                      {hasRt ? rt.price.toFixed(2) : s.close.toFixed(2)}
+                      {!hasRt && <span className="text-xs font-normal text-muted-foreground ml-1">(昨收)</span>}
+                    </div>
+                    {hasRt ? (
+                      <div className={`text-xs font-bold ${isUp ? "text-red-600" : isDown ? "text-emerald-600" : "text-gray-500"}`}>
+                        {rt.changePct > 0 ? "+" : ""}{rt.changePct.toFixed(2)}%
+                      </div>
+                    ) : (
+                      <div className="text-xs text-muted-foreground">等待刷新...</div>
+                    )}
+                    <div className="text-xs text-muted-foreground mt-1">
+                      {hasRt ? `高${rt.high.toFixed(2)} 低${rt.low.toFixed(2)}` : `昨收 ${s.close.toFixed(2)}`}
+                    </div>
+                    <div className="text-xs mt-1">
+                      <span className="text-emerald-600">支撑{support.toFixed(1)}</span> | <span className="text-red-600">压力{resistance.toFixed(1)}</span>
+                    </div>
+                    <div className={`text-xs mt-1.5 px-2 py-1 rounded font-medium ${hint.bgClass} ${hint.colorClass}`}>
+                      <span className="mr-1">{hint.icon}</span>{hint.text}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
+
+
         {/* Tabs */}
         <Tabs defaultValue="detail" value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="grid w-full grid-cols-3">
+          <TabsList className="grid w-full grid-cols-4">
             <TabsTrigger value="position"><Wallet className="w-4 h-4 mr-1"/> 仓位调整</TabsTrigger>
             <TabsTrigger value="detail"><Activity className="w-4 h-4 mr-1"/> 详细分析</TabsTrigger>
+            <TabsTrigger value="trend"><TrendingUp className="w-4 h-4 mr-1"/> 趋势研究</TabsTrigger>
             <TabsTrigger value="charts"><TrendingUp className="w-4 h-4 mr-1"/> 走势图表</TabsTrigger>
           </TabsList>
 
@@ -1095,10 +1298,10 @@ export default function Home() {
           <TabsContent value="position" className="space-y-6 mt-6">
             <div className="flex gap-3 justify-center flex-wrap">
               <button 
-                onClick={() => {
+                onClick={async () => {
                   // Save to localStorage + sync full data to URL for sharing
                   localStorage.setItem("position_pcts", JSON.stringify(userPcts));
-                  const shareUrl = generateShareUrl();
+                  const shareUrl = await generateShareUrl();
                   if (shareUrl) {
                     window.history.replaceState({}, "", shareUrl);
                     setShareUrl(shareUrl);
@@ -1114,8 +1317,8 @@ export default function Home() {
                   const defaults = stockData.map(() => Math.floor(100 / stockData.length));
                   setUserPcts(defaults); 
                   localStorage.setItem("position_pcts", JSON.stringify(defaults));
-                  setTimeout(() => {
-                    const url = generateShareUrl();
+                  setTimeout(async () => {
+                    const url = await generateShareUrl();
                     if (url) window.history.replaceState({}, "", url);
                   }, 0);
                   setSaved(true);
@@ -1200,119 +1403,6 @@ export default function Home() {
 
           {/* Tab: Detail Analysis */}
           <TabsContent value="detail" className="space-y-4 mt-6">
-            {/* Real-time Refresh Bar */}
-            <Card className="border-2 border-emerald-300">
-              <CardContent className="p-4">
-                <div className="flex items-center justify-between flex-wrap gap-3">
-                  <div className="flex items-center gap-2">
-                    <Radio className={`w-5 h-5 ${rtLoading ? "text-emerald-400 animate-pulse" : "text-emerald-600"}`} />
-                    <span className="font-bold text-sm">盘中实时行情</span>
-                    {rtLastUpdate && <Badge variant="outline" className="text-xs">最后更新 {rtLastUpdate}</Badge>}
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => setShowAddStock(!showAddStock)}
-                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-bold transition flex items-center gap-2"
-                    >
-                      + 新增股票
-                    </button>
-                    <button
-                      onClick={fetchRealtime}
-                      disabled={rtLoading}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-400 text-white rounded-lg text-sm font-bold transition flex items-center gap-2"
-                    >
-                      <Activity className="w-4 h-4" /> {rtLoading ? "刷新中..." : "刷新实时行情"}
-                    </button>
-
-                  </div>
-                </div>
-                {showAddStock && (
-                  <div className="mt-3 p-3 bg-blue-50 border-2 border-blue-300 rounded-lg flex gap-2 flex-wrap items-end">
-                    <div className="flex-1 min-w-[120px]">
-                      <label className="text-xs font-bold text-blue-700 block mb-1">股票代码</label>
-                      <input type="text" value={newTicker} onChange={e => setNewTicker(e.target.value.toUpperCase())} placeholder="如: 600519.SH" className="w-full px-2 py-1 border rounded text-sm" />
-                    </div>
-                    <div className="flex-1 min-w-[100px]">
-                      <label className="text-xs font-bold text-blue-700 block mb-1">股票名称</label>
-                      <input type="text" value={newName} onChange={e => setNewName(e.target.value)} placeholder="如: 贵州茅台" className="w-full px-2 py-1 border rounded text-sm" />
-                    </div>
-                    <button onClick={addStock} className="px-4 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-sm font-bold">确认添加</button>
-                    <button onClick={() => setShowAddStock(false)} className="px-3 py-1 bg-gray-400 hover:bg-gray-500 text-white rounded text-sm">取消</button>
-                  </div>
-                )}
-                <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-2">
-                  {displayStocks.map(s => {
-                    const rt = realtimeData[s.ticker];
-                    const hasRt = !!rt;
-                    const isUp = hasRt && rt.changePct > 0;
-                    const isDown = hasRt && rt.changePct < 0;
-                    const support = s.support ?? s.ma10 * 0.98;
-                    const resistance = s.resistance ?? s.ma5 * 1.02;
-                    const isSelected = selectedTicker === s.ticker;
-                    // Real-time data is shown as-is; operational advice comes from the AI advisor.
-                    const action = hasRt
-                      ? `实时${rt.changePct >= 0 ? "涨" : "跌"}${Math.abs(rt.changePct).toFixed(2)}%，支撑位${support.toFixed(1)} / 压力位${resistance.toFixed(1)}`
-                      : "等待实时行情";
-                    const actionColor = hasRt ? (rt.changePct >= 0 ? "text-red-600" : "text-emerald-600") : "text-gray-600";
-                    return (
-                      <div
-                        key={s.ticker}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => setSelectedTicker(s.ticker)}
-                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setSelectedTicker(s.ticker); }}
-                        className={`relative p-3 rounded-lg border-2 cursor-pointer transition hover:shadow-md ${
-                          isSelected
-                            ? "ring-2 ring-blue-500 border-blue-400 bg-blue-50/60"
-                            : isUp
-                            ? "border-red-200 bg-red-50 hover:border-red-300"
-                            : isDown
-                            ? "border-emerald-200 bg-emerald-50 hover:border-emerald-300"
-                            : "border-gray-200 bg-gray-50 hover:border-gray-300"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-1">
-                          <div className="font-bold text-sm truncate">{s.name}</div>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (confirm(`确定删除 ${s.name}(${s.ticker}) 吗？`)) {
-                                setStockData(prev => prev.filter(x => x.ticker !== s.ticker));
-                                removeStockFromDb(s.ticker);
-                                if (selectedTicker === s.ticker) setSelectedTicker(null);
-                              }
-                            }}
-                            className="text-gray-400 hover:text-red-600 hover:bg-red-50 p-1 rounded transition"
-                            title="删除该股票"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                        <div className={`font-black ${hasRt ? "text-lg" : "text-base text-muted-foreground"}`}>
-                          {hasRt ? rt.price.toFixed(2) : s.close.toFixed(2)}
-                          {!hasRt && <span className="text-xs font-normal text-muted-foreground ml-1">(昨收)</span>}
-                        </div>
-                        {hasRt ? (
-                          <div className={`text-xs font-bold ${isUp ? "text-red-600" : isDown ? "text-emerald-600" : "text-gray-500"}`}>
-                            {rt.changePct > 0 ? "+" : ""}{rt.changePct.toFixed(2)}%
-                          </div>
-                        ) : (
-                          <div className="text-xs text-muted-foreground">等待刷新...</div>
-                        )}
-                        <div className="text-xs text-muted-foreground mt-1">
-                          {hasRt ? `高${rt.high.toFixed(2)} 低${rt.low.toFixed(2)}` : `昨收 ${s.close.toFixed(2)}`}
-                        </div>
-                        <div className="text-xs mt-1">
-                          <span className="text-emerald-600">支撑{support.toFixed(1)}</span> | <span className="text-red-600">压力{resistance.toFixed(1)}</span>
-                        </div>
-                        <div className={`text-xs mt-1 ${actionColor}`}>{action}</div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </CardContent>
-            </Card>
-
             {/* Market Sentiment Metrics */}
             <MarketSentimentPanel marketSentiment={marketSentiment} />
 
@@ -1352,10 +1442,9 @@ export default function Home() {
                 <CardContent className="p-4 pt-0">
                   {/* Sub-tabs for selected stock */}
                   <Tabs defaultValue="overview" className="w-full">
-                    <TabsList className="grid w-full grid-cols-3 mb-3">
+                    <TabsList className="grid w-full grid-cols-2 mb-3">
                       <TabsTrigger value="overview" className="text-xs"><LayoutGrid className="w-3 h-3 mr-1"/>行情概览</TabsTrigger>
                       <TabsTrigger value="technical" className="text-xs"><Activity className="w-3 h-3 mr-1"/>技术分析</TabsTrigger>
-                      <TabsTrigger value="decision" className="text-xs"><Zap className="w-3 h-3 mr-1"/>投资决策</TabsTrigger>
                     </TabsList>
 
                     <TabsContent value="technical" className="space-y-3">
@@ -1708,38 +1797,87 @@ export default function Home() {
                     {appetite > 0 && <p className="text-xs text-emerald-600 mt-1">AI风偏+{appetite}：当前价格吸引力较高，可在区间内分批建仓</p>}
                   </div>
 
+                  {/* 消息面（研报 / 股吧 / 论坛）按来源分组展示 */}
+                  {(() => {
+                    const posts = newsSentiment?.forumPosts || [];
+                    if (posts.length === 0) return null;
+                    const sourceOrder = ["东财研报", "机构调研", "龙虎榜", "东财股吧", "新浪股吧", "雪球", "同花顺", "韭研公社", "财联社"];
+                    const grouped = new Map<string, typeof posts>();
+                    for (const s of sourceOrder) grouped.set(s, []);
+                    for (const p of posts) {
+                      if (!grouped.has(p.source)) grouped.set(p.source, []);
+                      grouped.get(p.source)!.push(p);
+                    }
+                    const bullish = posts.filter((p) => p.sentiment === "bullish").length;
+                    const bearish = posts.filter((p) => p.sentiment === "bearish").length;
+                    const neutral = posts.length - bullish - bearish;
+                    const totalBull = posts.reduce((sum, p) => sum + p.bull, 0);
+                    const totalBear = posts.reduce((sum, p) => sum + p.bear, 0);
+                    let overall: "bullish" | "bearish" | "neutral" = "neutral";
+                    if (bullish > bearish) overall = "bullish";
+                    else if (bearish > bullish) overall = "bearish";
+                    const overallLabel = overall === "bullish" ? "利好占优" : overall === "bearish" ? "利空占优" : "中性";
+                    const overallColor = overall === "bullish" ? "bg-red-100 text-red-700 border-red-300" : overall === "bearish" ? "bg-emerald-100 text-emerald-700 border-emerald-300" : "bg-gray-100 text-gray-700 border-gray-300";
+                    const sentimentBadge = (sentiment: string) => {
+                      const color = sentiment === "bullish" ? "bg-red-100 text-red-700 border-red-300" : sentiment === "bearish" ? "bg-emerald-100 text-emerald-700 border-emerald-300" : "bg-gray-100 text-gray-700 border-gray-300";
+                      const label = sentiment === "bullish" ? "利好" : sentiment === "bearish" ? "利空" : "中性";
+                      return <Badge className={`text-[10px] shrink-0 ${color}`}>{label}</Badge>;
+                    };
+                    return (
+                      <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-lg">
+                        <div className="flex items-center justify-between mb-2">
+                          <div className="font-bold text-indigo-700 text-sm flex items-center gap-1"><MessageCircle className="w-4 h-4"/> 消息面（研报 / 股吧 / 论坛）</div>
+                          <Badge variant="outline" className={`text-xs ${overallColor}`}>{overallLabel}</Badge>
+                        </div>
+                        <div className="text-xs text-indigo-600 mb-2">
+                          共 {posts.length} 条热门话题：{bullish} 条利好 / {bearish} 条利空 / {neutral} 条中性
+                          <span className="ml-2 text-muted-foreground">（情绪词 +{totalBull}/-{totalBear}，已纳入情绪面评分）</span>
+                        </div>
+                        <div className="max-h-80 overflow-y-auto pr-1 space-y-2">
+                          {[...grouped.entries()].map(([source, list]) => (
+                            <div key={source} className="bg-white/60 rounded border border-indigo-100 p-2">
+                              <div className="flex items-center justify-between mb-1">
+                                <span className="text-xs font-bold text-indigo-700">{source}</span>
+                                {list.length > 0 && (
+                                  <span className="text-[10px] text-muted-foreground">
+                                    {list.filter((p) => p.sentiment === "bullish").length}利/{list.filter((p) => p.sentiment === "bearish").length}空/{list.filter((p) => p.sentiment === "neutral").length}中
+                                  </span>
+                                )}
+                              </div>
+                              {list.length === 0 ? (
+                                <div className="text-[10px] text-muted-foreground">暂无相关话题</div>
+                              ) : (
+                                <div className="space-y-1">
+                                  {list.slice(0, 3).map((p, i) => (
+                                    <div key={i} className="flex items-start gap-2 text-xs">
+                                      {p.url ? (
+                                        <a href={p.url} target="_blank" rel="noreferrer" className="flex-1 hover:text-indigo-700 hover:underline line-clamp-2">
+                                          {p.title}
+                                        </a>
+                                      ) : (
+                                        <span className="flex-1 line-clamp-2">{p.title}</span>
+                                      )}
+                                      {p.hot && <span className="text-[10px] text-muted-foreground shrink-0 hidden sm:inline">{p.hot}</span>}
+                                      {sentimentBadge(p.sentiment)}
+                                    </div>
+                                  ))}
+                                  {list.length > 3 && (
+                                    <div className="text-[10px] text-muted-foreground pl-1">还有 {list.length - 3} 条...</div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* Prediction Signals */}
                   <div className="flex flex-wrap gap-1">
                     {s.signals.map((sig, i) => <Badge key={i} variant="outline" className="text-xs">{sig}</Badge>)}
                   </div>
                 </TabsContent>
-
-                <TabsContent value="decision" className="space-y-3">
-
-              {!s.isPlaceholder && (
-                <div className="mt-4">
-                  {stockDecisionLoading ? (
-                    <div className="text-xs text-muted-foreground">正在分析...</div>
-                  ) : stockDecision ? (
-                    <DecisionPanel
-                      decision={stockDecision}
-                      currentPositionPct={safeUserPcts[displayStocks.findIndex(x => x.ticker === s.ticker)] ?? 0}
-                      onInterpret={() => setInterpretationRequested(true)}
-                      isLoadingInterpretation={stockInterpretationLoading}
-                      interpretation={stockInterpretation ? { summary: stockInterpretation.summary, dataEvidence: stockInterpretation.dataEvidence } : null}
-                    />
-                  ) : (
-                    <div className="text-xs text-indigo-600 space-y-1">
-                      <p>{stockDecisionError ? `决策生成失败：${stockDecisionError.message}` : "需要至少 30 个交易日历史数据才能生成决策"}</p>
-                      <p className="text-[10px] text-muted-foreground">
-                        当前股票：{s.ticker}，价格数据 {(priceHistory[s.ticker] || []).length} 条，成交量数据 {(volumeHistory[s.ticker] || []).length} 条
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              </TabsContent>
 
             </Tabs>
           </CardContent>
@@ -1755,6 +1893,24 @@ export default function Home() {
                   <p className="text-xs mt-1">选中后此处将展示该股票的风险信号、技术指标、量价共振等深度内容</p>
                 </CardContent>
               </Card>
+            )}
+          </TabsContent>
+
+          {/* Tab: Trend Research */}
+          <TabsContent value="trend" className="space-y-6 mt-6">
+            {selectedTicker ? (
+              <TrendResearchPanel
+                ticker={selectedTicker}
+                decision={selectedStockDecision}
+                decisionLoading={stockDecisionsLoading}
+                decisionError={stockDecisionsError}
+                currentPositionPct={safeUserPcts[displayStocks.findIndex(x => x.ticker === selectedTicker)] ?? 0}
+                onInterpret={() => setInterpretationRequested(true)}
+                isLoadingInterpretation={stockInterpretationLoading}
+                interpretation={stockInterpretation ? { summary: stockInterpretation.summary, dataEvidence: stockInterpretation.dataEvidence } : null}
+              />
+            ) : (
+              <div className="text-center text-muted-foreground py-12">请先选择一只股票</div>
             )}
           </TabsContent>
 

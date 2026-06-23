@@ -3,6 +3,7 @@ import {
   serial,
   varchar,
   text,
+  longtext,
   timestamp,
   decimal,
   date,
@@ -177,5 +178,16 @@ export const userStocks = mysqlTable("user_stocks", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
+// Share links - short tokens for WeChat sharing
+export const shareLinks = mysqlTable("share_links", {
+  id: serial("id").primaryKey(),
+  token: varchar("token", { length: 16 }).notNull().unique(),
+  data: longtext("data").notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
+export type ShareLink = typeof shareLinks.$inferSelect;
+export type InsertShareLink = typeof shareLinks.$inferInsert;

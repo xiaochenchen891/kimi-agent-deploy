@@ -32,9 +32,41 @@ export interface DataSourceConfig {
     gubaNewsUrl: (id: string, barCode?: string) => string;
     futuresPositionCodeUrl: string;
     futuresDailyPositionUrl: (filter: string) => string;
+    reportListUrl: (code: string, beginTime: string, endTime: string, pageSize: number) => string;
+    reportArticleUrl: (infoCode: string) => string;
+    orgSurveyUrl: (code: string, pageSize: number) => string;
+    noticeDetailUrl: (code: string, noticeId: string) => string;
     referer: string;
     userAgent: string;
     timeoutMs: number;
+  };
+  xueqiu: {
+    searchUrl: (keyword: string) => string;
+    referer: string;
+    userAgent: string;
+    timeoutMs: number;
+    count: number;
+    cookie?: string;
+  };
+  tonghuashun: {
+    newsUrl: (code: string) => string;
+    referer: string;
+    userAgent: string;
+    timeoutMs: number;
+    count: number;
+  };
+  sinaGuba: {
+    listUrl: (code: string) => string;
+    threadUrl: (tid: string, bid: string) => string;
+    referer: string;
+    userAgent: string;
+    timeoutMs: number;
+    count: number;
+  };
+  searxng: {
+    searchUrl: (q: string) => string;
+    timeoutMs: number;
+    count: number;
   };
   tencent: {
     realtimeUrl: (codes: string) => string;
@@ -89,9 +121,53 @@ export const DEFAULT_DATA_SOURCE_CONFIG: DataSourceConfig = {
       "https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_FUTU_POSITIONCODE&columns=TRADE_MARKET_CODE,TRADE_CODE,TRADE_TYPE,SECURITY_CODE,IS_MAINCODE&pageNumber=1&pageSize=500&sortColumns=IS_MAINCODE,SECURITY_CODE&sortTypes=1,-1&source=WEB&client=WEB",
     futuresDailyPositionUrl: (filter: string) =>
       `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_FUTU_DAILYPOSITION&columns=ALL&filter=${encodeURIComponent(filter)}&pageNumber=1&pageSize=20&source=WEB&client=WEB`,
+    reportListUrl: (code: string, beginTime: string, endTime: string, pageSize: number) =>
+      `https://reportapi.eastmoney.com/report/list?industryCode=*&pageNo=1&pageSize=${pageSize}&code=${code}&beginTime=${beginTime}&endTime=${endTime}&qType=0`,
+    reportArticleUrl: (infoCode: string) =>
+      `https://data.eastmoney.com/report/zw_stock.jshtml?infocode=${infoCode}`,
+    orgSurveyUrl: (code: string, pageSize: number) =>
+      `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ORG_SURVEY&columns=ALL&filter=(SECURITY_CODE="${code}")&pageNumber=1&pageSize=${pageSize}&sortColumns=NOTICE_DATE&sortTypes=-1`,
+    noticeDetailUrl: (code: string, noticeId: string) =>
+      `https://data.eastmoney.com/notices/detail/${code}/${noticeId}.html`,
     referer: "https://data.eastmoney.com/",
     userAgent: "Mozilla/5.0",
     timeoutMs: 8000,
+  },
+  xueqiu: {
+    searchUrl: (keyword: string) =>
+      `https://xueqiu.com/query/v1/search/web.json?count=10&q=${encodeURIComponent(keyword)}&page=1&sort=time`,
+    referer: "https://xueqiu.com/",
+    userAgent:
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    timeoutMs: 8000,
+    count: 5,
+    cookie: process.env.XUEQIU_COOKIE,
+  },
+  tonghuashun: {
+    newsUrl: (code: string) =>
+      `https://stockpage.10jqka.com.cn/${code}/news/`,
+    referer: "https://stockpage.10jqka.com.cn/",
+    userAgent:
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    timeoutMs: 8000,
+    count: 5,
+  },
+  sinaGuba: {
+    listUrl: (code: string) =>
+      `https://guba.sina.com.cn/?s=bar&name=${code}`,
+    threadUrl: (tid: string, bid: string) =>
+      `https://guba.sina.com.cn/?s=thread&tid=${tid}&bid=${bid}`,
+    referer: "https://guba.sina.com.cn/",
+    userAgent:
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    timeoutMs: 8000,
+    count: 8,
+  },
+  searxng: {
+    searchUrl: (q: string) =>
+      `http://searxng:8080/search?q=${encodeURIComponent(q)}&format=json`,
+    timeoutMs: 15000,
+    count: 6,
   },
   tencent: {
     realtimeUrl: (codes: string) =>

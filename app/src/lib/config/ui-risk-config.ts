@@ -13,7 +13,7 @@ export interface UiRiskConfig {
 }
 
 export const DEFAULT_UI_RISK_CONFIG: UiRiskConfig = {
-  maxTotalPositionPct: 90,
+  maxTotalPositionPct: 300,
   stopLossPriceRatio: 0.98,
 };
 

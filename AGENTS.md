@@ -36,6 +36,8 @@ Environment notes
 - AI-driven investment advice defaults to **Kimi/Moonshot** via `KIMI_API_KEY` (and optionally `KIMI_BASE_URL` / `KIMI_MODEL`). It also accepts `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL` for any OpenAI-compatible provider. If no key is set, the app falls back to a "暂无法生成 AI 建议" message.
 - Focus sector keywords for A-share market sentiment can be configured via `FOCUS_SECTOR_KEYWORDS` (comma-separated, e.g. `AI,CPO,光模块,算力`). See `.env.example`.
 - Sentiment lexicon, market-stress thresholds, market-score rules, and US concept leaders are centralized under [app/api/lib/config](app/api/lib/config). Update them there rather than in the analyzer/router files.
+- Message/social sentiment (research reports, org surveys, dragon list, Eastmoney/Sina/Xueqiu/Tonghuashun forums, and SearXNG aggregation) is aggregated in [app/api/lib/social-scraper.ts](app/api/lib/social-scraper.ts); source URLs and optional Cookie are configured in [app/api/lib/config/data-source-config.ts](app/api/lib/config/data-source-config.ts), and scoring weights are in [app/api/lib/config/sentiment-config.ts](app/api/lib/config/sentiment-config.ts).
+- SearXNG is managed by [docker-compose.yml](docker-compose.yml) as the `searxng` service; the app container accesses it via `http://searxng:8080`.
 - Frontend risk thresholds (max total position %, stop-loss ratio) are centralized under [app/src/lib/config](app/src/lib/config).
 - The server bundling uses esbuild with `api/boot.ts` as an entry (see [app/package.json](app/package.json)).
 - Production Docker deployment (see [docker-compose.yml](docker-compose.yml)) uses the local `mysql` service for the app database; the external `DATABASE_URL` from `.env` is overridden inside the `app` service container.

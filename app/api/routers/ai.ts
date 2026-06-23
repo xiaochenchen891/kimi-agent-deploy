@@ -3,7 +3,7 @@ import { createRouter, publicQuery } from "../middleware";
 import { generateAdvice, fallbackAdvice } from "../lib/advisor";
 import { analyzeTechnical } from "../lib/analyzers/technical";
 import { analyzeSentiment } from "../lib/analyzers/sentiment";
-import { analyzeFundamental } from "../lib/analyzers/fundamental";
+import { type FundamentalAnalysis } from "../lib/analyzers/fundamental";
 import { makeDecision, type DecisionOutput } from "../lib/analyzers/decision-engine";
 import { runBacktest } from "../lib/analyzers/backtest";
 import { getHistoricalSentimentScores } from "../lib/analyzers/market-sentiment-history";
@@ -151,6 +151,16 @@ const newsContextSchema = z.object({
   majorNews: z.array(z.object({ time: z.string(), title: z.string(), src: z.string(), content: z.string().optional() })),
   hotNews: z.array(z.object({ time: z.string(), title: z.string(), channels: z.string() })),
   topicNews: z.array(z.object({ rank: z.number(), title: z.string(), hot: z.string(), url: z.string() })).optional(),
+  forumPosts: z.array(z.object({
+    source: z.string(),
+    title: z.string(),
+    hot: z.string().optional(),
+    url: z.string().optional(),
+    time: z.string().optional(),
+    sentiment: z.enum(["bullish", "bearish", "neutral"]),
+    bull: z.number(),
+    bear: z.number(),
+  })).optional(),
 });
 
 const fundamentalAnalysisSchema = z.object({
@@ -209,6 +219,155 @@ const marketStressSchema = z.object({
 });
 
 const actionEnum = z.enum(["strong_buy", "buy", "hold", "reduce", "sell"]);
+
+const analyzeStockDecisionInputSchema = z.object({
+  ticker: z.string(),
+  name: z.string().optional(),
+  sector: z.string().optional(),
+  prices: z.array(z.number()).min(30),
+  volumes: z.array(z.number()).min(30),
+  close: z.number(),
+  rsi: z.number(),
+  macd: z.number(),
+  macdDea: z.number().optional(),
+  macdHist: z.number().optional(),
+  macdCross: z.enum(["golden", "dead", "none"]).optional(),
+  kdjK: z.number().optional(),
+  kdjD: z.number().optional(),
+  kdjJ: z.number().optional(),
+  kdjCross: z.enum(["golden", "dead", "none"]).optional(),
+  obv: z.number().optional(),
+  obvMa5: z.number().optional(),
+  pdi: z.number().optional(),
+  mdi: z.number().optional(),
+  adx: z.number().optional(),
+  ma5: z.number(),
+  ma10: z.number(),
+  ma20: z.number(),
+  volRatio: z.number(),
+  ret1d: z.number(),
+  ret5d: z.number(),
+  bbPos: z.number(),
+  bias5: z.number(),
+  trendResearchTechScore: z.number().min(0).max(100).optional(),
+  trendResearchWeight: z.number().min(0).max(1).optional(),
+  marketContext: marketContextSchema.optional(),
+  newsContext: newsContextSchema.optional(),
+  fundamentalAnalysis: fundamentalAnalysisSchema.optional(),
+  userPositionPct: z.number().min(0).max(100).default(0),
+  riskTolerance: z.enum(["low", "medium", "high"]).default("medium"),
+  style: z.enum(["balanced", "value", "growth", "technical"]).optional(),
+  riskContext: riskContextSchema.optional(),
+  dataAvailability: z.object({ sentiment: z.boolean(), fundamental: z.boolean() }).optional(),
+  dataQuality: dataQualityReportSchema.optional(),
+  marketStress: marketStressSchema.optional(),
+});
+
+type AnalyzeStockDecisionInput = z.infer<typeof analyzeStockDecisionInputSchema>;
+
+async function analyzeSingleStockDecision(input: AnalyzeStockDecisionInput): Promise<DecisionOutput> {
+  const start = Date.now();
+  console.log(
+    `[ai.analyzeSingleStockDecision] start ticker=${input.ticker} name=${input.name ?? ""} sector=${input.sector ?? ""} prices=${input.prices.length} volumes=${input.volumes.length} close=${input.close} userPct=${input.userPositionPct} style=${input.style ?? ""} hasMarketContext=${!!input.marketContext} hasNewsContext=${!!input.newsContext}`
+  );
+
+  const technical = analyzeTechnical({
+    prices: input.prices,
+    volumes: input.volumes,
+    close: input.close,
+    ticker: input.ticker,
+    sector: input.sector,
+    rsi: input.rsi,
+    macd: input.macd,
+    macdDea: input.macdDea,
+    macdHist: input.macdHist,
+    macdCross: input.macdCross,
+    kdjK: input.kdjK,
+    kdjD: input.kdjD,
+    kdjJ: input.kdjJ,
+    kdjCross: input.kdjCross,
+    trendResearchTechScore: input.trendResearchTechScore,
+    trendResearchWeight: input.trendResearchWeight,
+    obv: input.obv,
+    obvMa5: input.obvMa5,
+    pdi: input.pdi,
+    mdi: input.mdi,
+    adx: input.adx,
+    ma5: input.ma5,
+    ma10: input.ma10,
+    ma20: input.ma20,
+    volRatio: input.volRatio,
+    ret1d: input.ret1d,
+    ret5d: input.ret5d,
+    bbPos: input.bbPos,
+    bias5: input.bias5,
+    warnings: input.riskContext?.warnings,
+  });
+
+  const sentiment = analyzeSentiment({
+    ticker: input.ticker,
+    name: input.name,
+    marketContext: input.marketContext
+      ? {
+          topGainers: input.marketContext.topGainers,
+          topLosers: input.marketContext.topLosers,
+          focusSectors: input.marketContext.focusSectors,
+          stockSectorContext: input.marketContext.stockSectorContext,
+          limitUpStats: input.marketContext.limitUpStats,
+          ultraLimitUpList: input.marketContext.ultraLimitUpList,
+          usStockConcepts: input.marketContext.usStockConcepts,
+        }
+      : undefined,
+    announcements: input.newsContext?.announcements.map((a) => ({ title: a.title })),
+    majorNews: input.newsContext?.majorNews.map((n) => ({ title: n.title, content: n.content })),
+    hotNews: input.newsContext?.hotNews.map((n) => ({ title: n.title })),
+    topicNews: input.newsContext?.topicNews?.map((n) => ({ title: n.title })),
+    forumPosts: input.newsContext?.forumPosts?.map((p) => ({ title: p.title })),
+  });
+
+  const fundamental: FundamentalAnalysis | undefined = input.fundamentalAnalysis;
+
+  const decision = makeDecision({
+    technical,
+    sentiment,
+    fundamental,
+    close: input.close,
+    userPositionPct: input.userPositionPct,
+    riskTolerance: input.riskTolerance,
+    style: input.style,
+    riskContext: input.riskContext,
+    dataAvailability: input.dataAvailability ?? {
+      sentiment: !!input.marketContext,
+      fundamental: !!input.fundamentalAnalysis,
+    },
+    dataQuality: input.dataQuality,
+    marketStress: input.marketStress,
+  });
+
+  // 闭环反馈：验证历史建议并记录本次决策
+  await verifyPendingPredictions(input.ticker, input.prices);
+  await persistDecision(
+    {
+      ticker: input.ticker,
+      name: input.name,
+      close: input.close,
+      rsi: input.rsi,
+      macd: input.macd,
+      ma5: input.ma5,
+      ma20: input.ma20,
+      volRatio: input.volRatio,
+      bbPos: input.bbPos,
+      ret5d: input.ret5d,
+      bias5: input.bias5,
+    },
+    decision
+  );
+
+  console.log(
+    `[ai.analyzeSingleStockDecision] success ticker=${input.ticker} action=${decision.action} finalAction=${decision.finalAction} score=${decision.compositeScore} confidence=${decision.confidence} duration=${Date.now() - start}ms`
+  );
+  return decision;
+}
 
 const decisionOutputSchema: z.ZodType<DecisionOutput> = z.object({
   action: actionEnum,
@@ -286,151 +445,42 @@ export const aiRouter = createRouter({
   //  规则化决策引擎（新增）
   // ─────────────────────────────────────────────────────────────
   analyzeStockDecision: publicQuery
-    .input(
+    .input(analyzeStockDecisionInputSchema)
+    .mutation(async ({ input }) => {
+      return analyzeSingleStockDecision(input);
+    }),
+
+  analyzeStockDecisions: publicQuery
+    .input(z.array(analyzeStockDecisionInputSchema))
+    .output(
       z.object({
-        ticker: z.string(),
-        name: z.string().optional(),
-        sector: z.string().optional(),
-        prices: z.array(z.number()).min(30),
-        volumes: z.array(z.number()).min(30),
-        close: z.number(),
-        rsi: z.number(),
-        macd: z.number(),
-        macdDea: z.number().optional(),
-        macdHist: z.number().optional(),
-        macdCross: z.enum(["golden", "dead", "none"]).optional(),
-        kdjK: z.number().optional(),
-        kdjD: z.number().optional(),
-        kdjJ: z.number().optional(),
-        kdjCross: z.enum(["golden", "dead", "none"]).optional(),
-        obv: z.number().optional(),
-        obvMa5: z.number().optional(),
-        pdi: z.number().optional(),
-        mdi: z.number().optional(),
-        adx: z.number().optional(),
-        ma5: z.number(),
-        ma10: z.number(),
-        ma20: z.number(),
-        volRatio: z.number(),
-        ret1d: z.number(),
-        ret5d: z.number(),
-        bbPos: z.number(),
-        bias5: z.number(),
-        marketContext: marketContextSchema.optional(),
-        newsContext: newsContextSchema.optional(),
-        fundamentalAnalysis: fundamentalAnalysisSchema.optional(),
-        userPositionPct: z.number().min(0).max(100).default(0),
-        riskTolerance: z.enum(["low", "medium", "high"]).default("medium"),
-        style: z.enum(["balanced", "value", "growth", "technical"]).optional(),
-        riskContext: riskContextSchema.optional(),
-        dataAvailability: z.object({ sentiment: z.boolean(), fundamental: z.boolean() }).optional(),
-        dataQuality: dataQualityReportSchema.optional(),
-        marketStress: marketStressSchema.optional(),
+        results: z.record(z.string(), z.any()),
+        errors: z.record(z.string(), z.string()),
       })
     )
-    .mutation(async ({ input }) => {
+    .query(async ({ input }) => {
       const start = Date.now();
-      console.log(
-        `[ai.analyzeStockDecision] start ticker=${input.ticker} name=${input.name ?? ""} sector=${input.sector ?? ""} prices=${input.prices.length} volumes=${input.volumes.length} close=${input.close} userPct=${input.userPositionPct} style=${input.style ?? ""} hasMarketContext=${!!input.marketContext} hasNewsContext=${!!input.newsContext}`
+      console.log(`[ai.analyzeStockDecisions] start items=${input.length}`);
+      const results: Record<string, DecisionOutput> = {};
+      const errors: Record<string, string> = {};
+
+      await Promise.all(
+        input.map(async (item) => {
+          try {
+            const decision = await analyzeSingleStockDecision(item);
+            results[item.ticker] = decision;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.error(`[ai.analyzeStockDecisions] error ticker=${item.ticker}`, err);
+            errors[item.ticker] = msg;
+          }
+        })
       );
-      try {
-        const technical = analyzeTechnical({
-          prices: input.prices,
-          volumes: input.volumes,
-          close: input.close,
-          ticker: input.ticker,
-          sector: input.sector,
-          rsi: input.rsi,
-          macd: input.macd,
-          macdDea: input.macdDea,
-          macdHist: input.macdHist,
-          macdCross: input.macdCross,
-          kdjK: input.kdjK,
-          kdjD: input.kdjD,
-          kdjJ: input.kdjJ,
-          kdjCross: input.kdjCross,
-          obv: input.obv,
-          obvMa5: input.obvMa5,
-          pdi: input.pdi,
-          mdi: input.mdi,
-          adx: input.adx,
-          ma5: input.ma5,
-          ma10: input.ma10,
-          ma20: input.ma20,
-          volRatio: input.volRatio,
-          ret1d: input.ret1d,
-          ret5d: input.ret5d,
-          bbPos: input.bbPos,
-          bias5: input.bias5,
-          warnings: input.riskContext?.warnings,
-        });
 
-        const sentiment = analyzeSentiment({
-          ticker: input.ticker,
-          name: input.name,
-          marketContext: input.marketContext
-            ? {
-                topGainers: input.marketContext.topGainers,
-                topLosers: input.marketContext.topLosers,
-                focusSectors: input.marketContext.focusSectors,
-                stockSectorContext: input.marketContext.stockSectorContext,
-                limitUpStats: input.marketContext.limitUpStats,
-                ultraLimitUpList: input.marketContext.ultraLimitUpList,
-                usStockConcepts: input.marketContext.usStockConcepts,
-              }
-            : undefined,
-          announcements: input.newsContext?.announcements.map((a) => ({ title: a.title })),
-          majorNews: input.newsContext?.majorNews.map((n) => ({ title: n.title, content: n.content })),
-          hotNews: input.newsContext?.hotNews.map((n) => ({ title: n.title })),
-          topicNews: input.newsContext?.topicNews?.map((n) => ({ title: n.title })),
-        });
-
-        const fundamental = input.fundamentalAnalysis ?? analyzeFundamental(null);
-
-        const decision = makeDecision({
-          technical,
-          sentiment,
-          fundamental,
-          close: input.close,
-          userPositionPct: input.userPositionPct,
-          riskTolerance: input.riskTolerance,
-          style: input.style,
-          riskContext: input.riskContext,
-          dataAvailability: input.dataAvailability ?? {
-            sentiment: !!input.marketContext,
-            fundamental: !!input.fundamentalAnalysis,
-          },
-          dataQuality: input.dataQuality,
-          marketStress: input.marketStress,
-        });
-
-        // 闭环反馈：验证历史建议并记录本次决策
-        await verifyPendingPredictions(input.ticker, input.prices);
-        await persistDecision(
-          {
-            ticker: input.ticker,
-            name: input.name,
-            close: input.close,
-            rsi: input.rsi,
-            macd: input.macd,
-            ma5: input.ma5,
-            ma20: input.ma20,
-            volRatio: input.volRatio,
-            bbPos: input.bbPos,
-            ret5d: input.ret5d,
-            bias5: input.bias5,
-          },
-          decision
-        );
-
-        console.log(
-          `[ai.analyzeStockDecision] success ticker=${input.ticker} action=${decision.action} finalAction=${decision.finalAction} score=${decision.compositeScore} confidence=${decision.confidence} duration=${Date.now() - start}ms`
-        );
-        return decision;
-      } catch (err) {
-        console.error(`[ai.analyzeStockDecision] error ticker=${input.ticker} duration=${Date.now() - start}ms`, err);
-        throw err;
-      }
+      console.log(
+        `[ai.analyzeStockDecisions] done success=${Object.keys(results).length} errors=${Object.keys(errors).length} duration=${Date.now() - start}ms`
+      );
+      return { results, errors };
     }),
 
   backtestStrategy: publicQuery

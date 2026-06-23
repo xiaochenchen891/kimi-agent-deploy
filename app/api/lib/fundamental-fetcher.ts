@@ -63,7 +63,15 @@ function fmtDate(d: Date): string {
   return d.toISOString().slice(0, 10).replace(/-/g, "");
 }
 
-export async function fetchFundamentalData(tsCode: string): Promise<FundamentalData> {
+export interface FetchFundamentalOptions {
+  /** 严格模式：取不到最新财务指标时直接抛错，而不是返回中性分 */
+  strict?: boolean;
+}
+
+export async function fetchFundamentalData(
+  tsCode: string,
+  options: FetchFundamentalOptions = {},
+): Promise<FundamentalData> {
   const endDate = fmtDate(new Date());
   const startDate = fmtDate(new Date(Date.now() - 365 * 86400000));
 
@@ -135,6 +143,10 @@ export async function fetchFundamentalData(tsCode: string): Promise<FundamentalD
     express = expresses[0] ?? null;
   } catch (err) {
     console.warn(`[fundamental-fetcher] express failed for ${tsCode}:`, (err as Error).message);
+  }
+
+  if (options.strict && !latestIndicator) {
+    throw new Error(`无法获取 ${tsCode} 的财务指标（fina_indicator），请检查 Tushare 权限或股票代码`);
   }
 
   return {
