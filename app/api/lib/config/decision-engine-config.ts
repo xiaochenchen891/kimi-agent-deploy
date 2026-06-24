@@ -133,7 +133,7 @@ export const DEFAULT_DECISION_ENGINE_CONFIG: DecisionEngineConfig = {
       action: "strong_buy",
       label: "强烈加仓",
       fullPositionCap: 90,
-      fullPositionLabel: "持有（已重仓，上升趋势中拿住）",
+      fullPositionLabel: "持有（已重仓，趋势未走坏则拿住）",
       addPct: 30,
       maxTarget: 95,
     },
@@ -142,7 +142,7 @@ export const DEFAULT_DECISION_ENGINE_CONFIG: DecisionEngineConfig = {
       action: "buy",
       label: "加仓（买回做T仓位）",
       fullPositionCap: 85,
-      fullPositionLabel: "持有（仓位已足，上升趋势中拿住）",
+      fullPositionLabel: "持有（仓位已足，趋势未走坏则拿住）",
       addPct: 20,
       maxTarget: 85,
     },
@@ -151,7 +151,7 @@ export const DEFAULT_DECISION_ENGINE_CONFIG: DecisionEngineConfig = {
       action: "hold",
       label: "持有观望",
       fullPositionCap: 100,
-      fullPositionLabel: "考虑减仓（上升趋势中仓位已满，做T降风险）",
+      fullPositionLabel: "考虑减仓（仓位已满，做T降风险）",
       addPct: 0,
       maxTarget: 0,
       reduceFloor: 50,
@@ -285,7 +285,7 @@ export const DEFAULT_DECISION_ENGINE_CONFIG: DecisionEngineConfig = {
     sell: (levels) =>
       `价格跌破 ${levels.exitPrice.toFixed(2)} 立即清仓止损`,
     hold: (levels, userPct) =>
-      `当前仓位 ${userPct}%，上升趋势中拿住，等待价格明确突破 ${levels.resistance.toFixed(2)} 或回踩 ${levels.addPrice.toFixed(2)} 再做T/加仓`,
+      `当前仓位 ${userPct}%，趋势未走坏则拿住，等待价格明确突破 ${levels.resistance.toFixed(2)} 或回踩 ${levels.addPrice.toFixed(2)} 再做T/加仓`,
   },
 };
 
