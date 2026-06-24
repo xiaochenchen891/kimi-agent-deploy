@@ -68,6 +68,25 @@ export interface TechnicalThresholds {
   adx: {
     trendStrong: number;
   };
+  /** 底部 K 线形态与量能阈值 */
+  bottomPatterns: {
+    /** 锤子线：下影线至少为实体的 N 倍 */
+    hammerShadowToBody: number;
+    /** 锤子线要求当日整体振幅占收盘价的最低比例（%） */
+    hammerMinRangePct: number;
+    /** 看涨吞没：阳线实体覆盖阴线实体的最小比例 */
+    engulfCoverRatio: number;
+    /** 刺透形态：阳线收盘深入前日阴线实体的最小比例 */
+    piercingRatio: number;
+    /** 启明星：第三日收盘需收复第一日实体的最小比例 */
+    morningStarRecoverRatio: number;
+    /** 缩量止跌：成交量低于近期均量的比例 */
+    volumeShrinkRatio: number;
+    /** 近期低点判定窗口 */
+    recentLowWindow: number;
+    /** 底分型：第三日需收复中间日高点比例 */
+    bottomFractalRecoverRatio: number;
+  };
 }
 
 export const DEFAULT_TECHNICAL_THRESHOLDS: TechnicalThresholds = {
@@ -131,6 +150,16 @@ export const DEFAULT_TECHNICAL_THRESHOLDS: TechnicalThresholds = {
   },
   adx: {
     trendStrong: 25,
+  },
+  bottomPatterns: {
+    hammerShadowToBody: 2.0,
+    hammerMinRangePct: 1.5,
+    engulfCoverRatio: 1.0,
+    piercingRatio: 0.5,
+    morningStarRecoverRatio: 0.5,
+    volumeShrinkRatio: 0.65,
+    recentLowWindow: 10,
+    bottomFractalRecoverRatio: 0.6,
   },
 };
 

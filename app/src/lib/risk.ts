@@ -16,7 +16,7 @@ import {
 } from "./indicators";
 import { calcKeyLevels } from "./levels";
 import { backtestDivergence, renderDivergenceWhy, type DivergenceStats } from "./signal-probability";
-import { getSectorTechnicalThresholds } from "./config/technical-config";
+import { getSectorTechnicalThresholds, type TechnicalThresholds } from "./config/technical-config";
 import { getRiskConfig } from "./config/risk-config";
 
 export function createPlaceholderStock(
@@ -57,6 +57,9 @@ export function createPlaceholderStock(
     riskFactors: [],
     entryZone: "",
     dim: { bias: 0, rsi: 0, up: 0, vol: 0, bb: 0, macd: 0, macdHist: 0, kdj: 0, obv: 0, adx: 0 },
+    warnings: [],
+    topSignals: [],
+    bottomSignals: [],
     isPlaceholder: true,
   };
 }
@@ -287,6 +290,7 @@ export function recalcFromHistory(
     pdi: dmi?.pdi ?? null,
     mdi: dmi?.mdi ?? null,
     adx: dmi?.adx ?? null,
+    bias5,
     bias20,
     volRatio,
     bbPos,
@@ -299,6 +303,20 @@ export function recalcFromHistory(
     sector: stock.sector,
     signalStats,
   });
+  const bottomFromPatterns = detectBottomSignals({
+    prices,
+    highs,
+    lows,
+    vols: volumes,
+    cfg,
+    close,
+    ret1d,
+    volRatio,
+    bbPos,
+    macdHist,
+  });
+  const topSignals = warnings.filter((w) => w.category === "top");
+  const bottomSignals = warnings.filter((w) => w.category === "bottom").concat(bottomFromPatterns);
 
   return {
     ...stock,
@@ -350,6 +368,8 @@ export function recalcFromHistory(
       adx: Math.round(dAdx),
     },
     warnings,
+    topSignals,
+    bottomSignals,
     isPlaceholder: false,
   };
 }
@@ -371,6 +391,7 @@ interface WarningInput {
   pdi?: number | null;
   mdi?: number | null;
   adx?: number | null;
+  bias5: number;
   bias20: number;
   volRatio: number;
   bbPos: number;
@@ -413,6 +434,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
       w.push({
         level: "critical",
         type: "顶背离",
+        category: "top",
         msg: `价格新高${o.close.toFixed(1)}但RSI走弱(${o.rsi.toFixed(1)}<${maxRsiRecent.toFixed(1)})，大跌前兆`,
         whyBrief:
           renderDivergenceWhy("rsi", o.signalStats) ??
@@ -423,6 +445,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
       w.push({
         level: "critical",
         type: "MACD顶背离",
+        category: "top",
         msg: `价格新高但MACD动能衰竭(${o.macd.toFixed(2)}<${maxMacdRecent.toFixed(2)})`,
         whyBrief:
           renderDivergenceWhy("macd", o.signalStats) ??
@@ -436,6 +459,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "warning",
       type: "量价背离",
+      category: "top",
       msg: `上涨${o.ret1d.toFixed(1)}%但量比仅${o.volRatio.toFixed(2)}，缩量上涨动能不足`,
       whyBrief: "无量上涨=虚涨，没有真金白银进场，涨上去也会跌回来",
     });
@@ -449,6 +473,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
       w.push({
         level: "warning",
         type: "连续缩量涨",
+        category: "top",
         msg: "连续上涨但成交量萎缩，假突破风险",
         whyBrief: "价涨量缩是经典假突破信号，主力资金可能在出货",
       });
@@ -460,6 +485,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "critical",
       type: "MACD死叉",
+      category: "top",
       msg: `MACD死叉形成，DIF(${o.macd.toFixed(2)})下穿DEA(${o.macdDea?.toFixed(2) ?? "--"})，趋势转空`,
       whyBrief: "DIF下穿DEA=短期均线跌破长期均线，动能由多转空，是典型减仓信号",
     });
@@ -471,6 +497,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
       w.push({
         level: "warning",
         type: "MACD缩短",
+        category: "top",
         msg: `MACD红柱连续3天缩短(${macd2dAgo.toFixed(2)}→${macdYesterday.toFixed(2)}→${o.macd.toFixed(2)})，动能衰竭`,
         whyBrief: "MACD红柱连续缩短=多头力量在消退，类似于汽车加速但油门在松",
       });
@@ -478,6 +505,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
       w.push({
         level: "warning",
         type: "MACD缩短",
+        category: "top",
         msg: `MACD红柱大幅缩短(${macdYesterday.toFixed(2)}→${o.macd.toFixed(2)})，上涨动能减弱`,
         whyBrief: "MACD红柱大幅缩短=多头力量快速消退，短期大概率回调",
       });
@@ -490,6 +518,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
       w.push({
         level: "caution",
         type: "MACD收敛",
+        category: "top",
         msg: `DIF 与 DEA 极度收敛，多头动能即将耗尽`,
         whyBrief: "DIF 贴近 DEA 意味着上涨动能减弱，一旦死叉趋势大概率转空",
       });
@@ -498,36 +527,37 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
 
   // 4. KDJ 金叉/死叉/超买超卖
   if (o.kdjCross === "golden") {
-    w.push({ level: "caution", type: "KDJ金叉", msg: `KDJ金叉形成(K=${o.kdjK?.toFixed(1)}, D=${o.kdjD?.toFixed(1)})，短线偏多`, whyBrief: "KDJ金叉是短线动能转多信号，结合J值位置判断强弱" });
+    w.push({ level: "caution", type: "KDJ金叉", category: "bottom", msg: `KDJ金叉形成(K=${o.kdjK?.toFixed(1)}, D=${o.kdjD?.toFixed(1)})，短线偏多`, whyBrief: "KDJ金叉是短线动能转多信号，结合J值位置判断强弱" });
   } else if (o.kdjCross === "dead") {
-    w.push({ level: "warning", type: "KDJ死叉", msg: `KDJ死叉形成(K=${o.kdjK?.toFixed(1)}, D=${o.kdjD?.toFixed(1)})，短线偏空`, whyBrief: "KDJ死叉是短线动能转空信号，尤其J>100时死叉杀伤力大" });
+    w.push({ level: "warning", type: "KDJ死叉", category: "top", msg: `KDJ死叉形成(K=${o.kdjK?.toFixed(1)}, D=${o.kdjD?.toFixed(1)})，短线偏空`, whyBrief: "KDJ死叉是短线动能转空信号，尤其J>100时死叉杀伤力大" });
   }
   if (o.kdjJ !== undefined && o.kdjJ !== null && o.kdjJ > 100) {
-    w.push({ level: "warning", type: "KDJ超买", msg: `KDJ-J=${o.kdjJ.toFixed(1)} 进入极端超买区`, whyBrief: "J>100 是KDJ极端超买，短线随时可能回调" });
+    w.push({ level: "warning", type: "KDJ超买", category: "top", msg: `KDJ-J=${o.kdjJ.toFixed(1)} 进入极端超买区`, whyBrief: "J>100 是KDJ极端超买，短线随时可能回调" });
   } else if (o.kdjJ !== undefined && o.kdjJ !== null && o.kdjJ < 0) {
-    w.push({ level: "caution", type: "KDJ超卖", msg: `KDJ-J=${o.kdjJ.toFixed(1)} 进入极端超卖区`, whyBrief: "J<0 是KDJ极端超卖，短线反弹概率上升" });
+    w.push({ level: "caution", type: "KDJ超卖", category: "bottom", msg: `KDJ-J=${o.kdjJ.toFixed(1)} 进入极端超卖区`, whyBrief: "J<0 是KDJ极端超卖，短线反弹概率上升" });
   }
 
   // 5. OBV 量价背离
   if (o.obv !== undefined && o.obvMa5 !== undefined) {
     if (o.ret1d > 0 && o.obv < o.obvMa5) {
-      w.push({ level: "warning", type: "OBV背离", msg: "价格上涨但OBV跌破均线，量价背离", whyBrief: "OBV代表资金累计流向，价涨OBV跌说明上涨缺乏资金配合" });
+      w.push({ level: "warning", type: "OBV背离", category: "top", msg: "价格上涨但OBV跌破均线，量价背离", whyBrief: "OBV代表资金累计流向，价涨OBV跌说明上涨缺乏资金配合" });
     } else if (o.ret1d < 0 && o.obv > o.obvMa5) {
-      w.push({ level: "caution", type: "OBV背离", msg: "价格下跌但OBV站上均线，下跌动能不足", whyBrief: "价跌OBV涨说明有资金在逢低吸纳，短期可能企稳" });
+      w.push({ level: "caution", type: "OBV背离", category: "bottom", msg: "价格下跌但OBV站上均线，下跌动能不足", whyBrief: "价跌OBV涨说明有资金在逢低吸纳，短期可能企稳" });
     }
   }
 
   // 6. ADX 趋势强度
   if (o.adx !== undefined && o.adx !== null && o.adx > cfg.adx.trendStrong) {
     const dir = o.pdi !== undefined && o.pdi !== null && o.mdi !== undefined && o.mdi !== null && o.pdi > o.mdi ? "上升" : "下降";
-    w.push({ level: "caution", type: "趋势强化", msg: `ADX=${o.adx.toFixed(1)}，${dir}趋势较强`, whyBrief: "ADX>25 表示趋势较强，此时应顺势而为，避免逆势操作" });
+    w.push({ level: "caution", type: "趋势强化", category: "neutral", msg: `ADX=${o.adx.toFixed(1)}，${dir}趋势较强`, whyBrief: "ADX>25 表示趋势较强，此时应顺势而为，避免逆势操作" });
   }
 
-  // 7. RSI超买
+  // 7. RSI超买 / 超卖
   if (o.rsi > cfg.rsi.overboughtCritical) {
     w.push({
       level: "critical",
       type: "RSI超买",
+      category: "top",
       msg: `RSI=${o.rsi.toFixed(1)}严重超买，随时可能回调`,
       whyBrief: "RSI>80是严重超买区，意味着短期涨幅过大，获利盘随时会卖出落袋",
     });
@@ -535,8 +565,17 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "warning",
       type: "RSI超买",
+      category: "top",
       msg: `RSI=${o.rsi.toFixed(1)}超买，注意回落风险`,
       whyBrief: "RSI>75进入超买区，短期涨多了需要歇一歇，不要追高",
+    });
+  } else if (o.rsi < cfg.rsi.oversoldCritical) {
+    w.push({
+      level: "caution",
+      type: "RSI超卖",
+      category: "bottom",
+      msg: `RSI=${o.rsi.toFixed(1)}严重超卖，短期超跌反弹概率上升`,
+      whyBrief: "RSI<20是严重超卖区，抛压释放充分，随时可能企稳反弹",
     });
   }
 
@@ -545,6 +584,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "critical",
       type: "乖离过高",
+      category: "top",
       msg: `偏离20日线+${o.bias20.toFixed(1)}%，极度超买，均值回归风险极大`,
       whyBrief: "偏离MA20超过25%=极端偏离，历史数据显示这种情况下5日内回调概率>80%",
     });
@@ -552,6 +592,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "warning",
       type: "乖离过高",
+      category: "top",
       msg: `偏离20日线+${o.bias20.toFixed(1)}%，偏高，有回调压力`,
       whyBrief: "偏离MA20超过18%=明显偏高，价格像橡皮筋拉远了会回弹到均线附近",
     });
@@ -559,16 +600,45 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "caution",
       type: "乖离偏高",
+      category: "top",
       msg: `偏离20日线+${o.bias20.toFixed(1)}%，注意回调`,
       whyBrief: "偏离MA20超过12%=轻度偏高，不宜再追高了",
     });
+  } else if (o.bias20 < -cfg.bias20.critical) {
+    w.push({
+      level: "caution",
+      type: "乖离过低",
+      category: "bottom",
+      msg: `偏离20日线${o.bias20.toFixed(1)}%，严重超跌，均值回归概率上升`,
+      whyBrief: "偏离MA20超过-25%=极端偏离，历史数据显示这种情况下5日内反弹概率较高",
+    });
+  } else if (o.bias20 < -cfg.bias20.high) {
+    w.push({
+      level: "caution",
+      type: "乖离偏低",
+      category: "bottom",
+      msg: `偏离20日线${o.bias20.toFixed(1)}%，偏低，有企稳反弹可能`,
+      whyBrief: "偏离MA20超过-18%=明显偏低，价格像橡皮筋拉远了会回弹到均线附近",
+    });
   }
 
-  // 6. BB位置过高
+  // 5.5 5日乖离率过低（短期超跌）
+  if (o.bias5 < cfg.bias5.extremeOversold) {
+    w.push({
+      level: "caution",
+      type: "5日乖离过低",
+      category: "bottom",
+      msg: `5日乖离率${o.bias5.toFixed(1)}%，短期严重超跌，有反弹需求`,
+      whyBrief: "股价远离MA5=短期跌太快，会像橡皮筋一样向均线回归",
+    });
+  }
+
+  // 6. BB位置过高/过低
   if (o.bbPos > cfg.bbPos.upperCritical) {
     w.push({
       level: "warning",
       type: "触及上轨",
+      category: "top",
       msg: `布林带位置${o.bbPos.toFixed(0)}%，极度接近上轨，压力巨大`,
       whyBrief: "价格触及布林带上轨=处于高位压力区，短线回调概率大",
     });
@@ -576,8 +646,25 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "caution",
       type: "接近上轨",
+      category: "top",
       msg: `布林带位置${o.bbPos.toFixed(0)}%，接近上轨`,
       whyBrief: "价格接近布林带上轨=偏高区域，不宜追高",
+    });
+  } else if (o.bbPos < cfg.bbPos.lowerExtreme) {
+    w.push({
+      level: "caution",
+      type: "触及下轨",
+      category: "bottom",
+      msg: `布林带位置${o.bbPos.toFixed(0)}%，极度接近下轨，超跌反弹概率上升`,
+      whyBrief: "价格触及布林带下轨=处于低位支撑区，短线反弹概率大",
+    });
+  } else if (o.bbPos < cfg.bbPos.lower) {
+    w.push({
+      level: "caution",
+      type: "接近下轨",
+      category: "bottom",
+      msg: `布林带位置${o.bbPos.toFixed(0)}%，接近下轨`,
+      whyBrief: "价格接近布林带下轨=偏低区域，不宜再杀跌",
     });
   }
 
@@ -586,6 +673,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "critical",
       type: "缩量新高",
+      category: "top",
       msg: `缩量(${o.volRatio.toFixed(2)})创新高+接近上轨，假突破概率高，随时大跌`,
       whyBrief: "无量创新高=庄家拉指数出货，散户跟风盘不足，随时掉头向下",
     });
@@ -597,6 +685,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "caution",
       type: "均线乖离",
+      category: "top",
       msg: `MA5比MA10高${maSpread.toFixed(1)}%，短期涨幅过大，有回归需求`,
       whyBrief: "MA5远离MA10=短期涨太快，两条均线会像磁铁一样互相吸引回归",
     });
@@ -607,6 +696,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "critical",
       type: "连涨过长",
+      category: "top",
       msg: `连涨${o.consecutive}天，历史规律显示连涨9天+后3日内回调概率>75%`,
       whyBrief: "连涨9天+=获利盘极其丰厚，稍微风吹草动就会引发集体抛售",
     });
@@ -614,6 +704,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "warning",
       type: "连涨偏长",
+      category: "top",
       msg: `连涨${o.consecutive}天，获利盘积累，随时可能回调`,
       whyBrief: "连涨7天=大量短线客有止盈需求，抛压随时出现",
     });
@@ -621,6 +712,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
     w.push({
       level: "caution",
       type: "连涨+超买",
+      category: "top",
       msg: `连涨${o.consecutive}天且RSI超买，双重压力`,
       whyBrief: "连涨多日+RSI超买=技术面双重压力，回调概率大增",
     });
@@ -645,17 +737,22 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
       if (widthNow < width5d * 0.65 && width10d > widthNow * 1.8) {
         const width3d = calcBBWidth(p.slice(0, -3));
         if (width3d && widthNow > width3d.width * 1.15) {
-          const dir = p[n - 1] > p[n - 5] ? "上" : "下";
+          const isUp = p[n - 1] > p[n - 5];
+          const dir = isUp ? "上" : "下";
           w.push({
             level: "critical",
             type: "布林带变盘",
+            category: isUp ? "top" : "bottom",
             msg: `布林带收口后开口，${dir}突破！波动率扩张中，趋势将加速`,
-            whyBrief: "布林带收口=市场在憋大招，开口后方向就是新趋势的起点",
+            whyBrief: isUp
+              ? "布林带收口后向上突破=加速上涨，但快速拉升往往伴随赶顶风险"
+              : "布林带收口后向下突破=加速下跌，若伴随恐慌放量，可能是最后一跌",
           });
         } else {
           w.push({
             level: "warning",
             type: "布林带收口",
+            category: "neutral",
             msg: `布林带极度收口（带宽${widthNow.toFixed(2)} vs 10日前${width10d.toFixed(2)}），大行情即将爆发`,
             whyBrief: "布林带收口到极致=变盘在即，向上向下都有可能，建议减仓等方向明确",
           });
@@ -674,6 +771,7 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
         w.push({
           level: "warning",
           type: "长上影线",
+          category: "top",
           msg: "出现长上影线，上方抛压沉重，短期见顶信号",
           whyBrief: "长上影线=盘中冲高回落，上方有大量卖盘在等，短期难以突破",
         });
@@ -686,10 +784,224 @@ export function calcEarlyWarnings(o: WarningInput): EarlyWarning[] {
         w.push({
           level: "critical",
           type: "看跌吞噬",
+          category: "top",
           msg: "看跌吞噬形态！阴线完全覆盖前日阳线，趋势可能反转",
           whyBrief: "看跌吞噬=空头力量完全压倒多头，趋势反转信号，减仓避险",
         });
       }
+    }
+  }
+
+  return w;
+}
+
+
+interface BottomSignalInput {
+  prices: number[];
+  highs: number[];
+  lows: number[];
+  vols: number[];
+  cfg: TechnicalThresholds;
+  close: number;
+  ret1d: number;
+  volRatio: number;
+  bbPos: number;
+  macdHist: number;
+}
+
+/**
+ * 检测下跌企稳 / 底部反转信号。
+ * 需要 OHLC（这里用 highs/lows + closes 近似开盘价=前收）。
+ */
+export function detectBottomSignals(o: BottomSignalInput): EarlyWarning[] {
+  const w: EarlyWarning[] = [];
+  const p = o.prices;
+  const h = o.highs;
+  const l = o.lows;
+  const v = o.vols;
+  const n = p.length;
+  const cfg = o.cfg;
+  const bp = cfg.bottomPatterns;
+  if (n < 5 || h.length !== n || l.length !== n || v.length < n) return w;
+
+  const isRecentLow = (idx: number) => {
+    const window = l.slice(Math.max(0, idx - bp.recentLowWindow + 1), idx + 1);
+    return Math.min(...window) === l[idx];
+  };
+
+  // 近似开盘价：用前一日收盘价（日线连续场景下的常用近似）
+  const open = (idx: number) => (idx > 0 ? p[idx - 1] : p[idx]);
+  const body = (idx: number) => p[idx] - open(idx);
+  const bodyAbs = (idx: number) => Math.abs(body(idx));
+  const upperShadow = (idx: number) => h[idx] - Math.max(open(idx), p[idx]);
+  const lowerShadow = (idx: number) => Math.min(open(idx), p[idx]) - l[idx];
+  const isBullish = (idx: number) => p[idx] > open(idx);
+  const isBearish = (idx: number) => p[idx] < open(idx);
+
+  const today = n - 1;
+  const yest = n - 2;
+  const beforeYest = n - 3;
+
+  // 1. 锤子线（下跌后出现，下影线长、实体小、收盘在高位）
+  const todayBody = bodyAbs(today);
+  const todayRange = h[today] - l[today];
+  const todayLowShadow = lowerShadow(today);
+  const todayUpShadow = upperShadow(today);
+  if (
+    todayBody > 0 &&
+    todayRange > 0 &&
+    todayLowShadow >= todayBody * bp.hammerShadowToBody &&
+    todayUpShadow <= todayBody * 0.5 &&
+    (todayRange / p[today]) * 100 >= bp.hammerMinRangePct &&
+    isBullish(today) &&
+    isRecentLow(today)
+  ) {
+    w.push({
+      level: "caution",
+      type: "锤子线",
+      category: "bottom",
+      msg: "出现锤子线，下影线长、抛压衰竭，短期可能企稳",
+      whyBrief: "锤子线=盘中被砸下去又被拉回来，说明下方有买盘承接，是常见底部信号",
+    });
+  }
+
+  // 2. 启明星（三日：长阴 + 小实体/跳空 + 阳线收复）
+  if (n >= 3 && isBearish(beforeYest) && bodyAbs(beforeYest) > 0) {
+    const starBody = bodyAbs(yest);
+    const starRange = h[yest] - l[yest];
+    const recoverBody = body(today);
+    const firstBodyAbs = bodyAbs(beforeYest);
+    const gapDown = p[yest] < open(beforeYest);
+    if (
+      starBody <= firstBodyAbs * 0.5 &&
+      (gapDown || starRange <= firstBodyAbs * 0.7) &&
+      isBullish(today) &&
+      recoverBody > 0 &&
+      p[today] > open(beforeYest) - firstBodyAbs * (1 - bp.morningStarRecoverRatio)
+    ) {
+      w.push({
+        level: "caution",
+        type: "启明星",
+        category: "bottom",
+        msg: "出现启明星形态，下跌后多头开始反攻，企稳信号",
+        whyBrief: "启明星=空头力量衰竭后多头反击，是经典底部反转组合",
+      });
+    }
+  }
+
+  // 3. 看涨吞没（阳包阴）
+  if (n >= 2 && isBearish(yest) && isBullish(today)) {
+    const bearBody = bodyAbs(yest);
+    const bullBody = body(today);
+    if (bullBody >= bearBody * bp.engulfCoverRatio && p[today] >= open(yest) && open(today) <= p[yest]) {
+      w.push({
+        level: "caution",
+        type: "看涨吞没",
+        category: "bottom",
+        msg: "阳线完全覆盖前日阴线，多头力量反转，可能企稳",
+        whyBrief: "看涨吞没=空头被砸回去，多头重新掌控局面，是底部反转信号",
+      });
+    }
+  }
+
+  // 4. 刺透形态
+  if (n >= 2 && isBearish(yest) && isBullish(today)) {
+    const bearOpen = open(yest);
+    const bearClose = p[yest];
+    const bearBody = bearOpen - bearClose;
+    if (bearBody > 0) {
+      const penetration = p[today] - bearClose;
+      if (penetration >= bearBody * bp.piercingRatio) {
+        w.push({
+          level: "caution",
+          type: "刺透形态",
+          category: "bottom",
+          msg: "阳线深入前日阴线实体，下跌动能减弱，可能企稳",
+          whyBrief: "刺透形态=多头收复前日阴线一半以上，说明空头力量在衰减",
+        });
+      }
+    }
+  }
+
+  // 5. MACD 底背离：价格创新低但 MACD 未创新低
+  if (n >= 20) {
+    const recentLowIdx = (() => {
+      let minIdx = n - 10;
+      for (let i = n - 10; i < n; i++) {
+        if (p[i] <= p[minIdx]) minIdx = i;
+      }
+      return minIdx;
+    })();
+    const prevLowIdx = (() => {
+      let minIdx = Math.max(0, recentLowIdx - 10);
+      for (let i = Math.max(0, recentLowIdx - 10); i < recentLowIdx; i++) {
+        if (p[i] <= p[minIdx]) minIdx = i;
+      }
+      return minIdx;
+    })();
+    if (recentLowIdx > prevLowIdx && p[recentLowIdx] < p[prevLowIdx]) {
+      const macdNow = calcMACD(p.slice(0, recentLowIdx + 1));
+      const macdPrev = calcMACD(p.slice(0, prevLowIdx + 1));
+      if (macdNow !== null && macdPrev !== null && macdNow > macdPrev * 1.05) {
+        w.push({
+          level: "caution",
+          type: "MACD底背离",
+          category: "bottom",
+          msg: "价格创新低但MACD未创新低，下跌动能衰竭，可能企稳反弹",
+          whyBrief: "MACD底背离=空头力量在减弱，价格新低但动能没跟上，是典型企稳信号",
+        });
+      }
+    }
+  }
+
+  // 6. 缩量止跌
+  if (o.ret1d < 0 && o.volRatio < bp.volumeShrinkRatio) {
+    w.push({
+      level: "caution",
+      type: "缩量止跌",
+      category: "bottom",
+      msg: `下跌${o.ret1d.toFixed(1)}%但量比仅${o.volRatio.toFixed(2)}，抛压萎缩`,
+      whyBrief: "下跌但成交量萎缩=卖盘在枯竭，继续大跌动力不足",
+    });
+  }
+
+  // 7. MACD 绿柱缩短
+  if (n >= 4 && o.macdHist < 0) {
+    const histToday = o.macdHist;
+    const histYest = calcMACDFull(p.slice(0, -1))?.hist;
+    const hist2dAgo = calcMACDFull(p.slice(0, -2))?.hist;
+    if (histYest !== undefined && hist2dAgo !== undefined && histYest < 0 && hist2dAgo < 0) {
+      if (histToday > histYest && histYest > hist2dAgo) {
+        w.push({
+          level: "caution",
+          type: "MACD绿柱缩短",
+          category: "bottom",
+          msg: `MACD绿柱连续缩短(${hist2dAgo.toFixed(3)}→${histYest.toFixed(3)}→${histToday.toFixed(3)})，空头动能衰竭`,
+          whyBrief: "绿柱缩短=空头力量在消退，下跌速度可能放缓甚至反弹",
+        });
+      }
+    }
+  }
+
+  // 8. 底分型（中间低点最低，第三日收复中间日高点一定比例）
+  if (n >= 3) {
+    const a = n - 3;
+    const b = n - 2;
+    const c = n - 1;
+    if (
+      l[b] < l[a] &&
+      l[b] < l[c] &&
+      h[b] <= Math.max(h[a], h[c]) &&
+      p[c] > p[b] &&
+      h[c] > h[b]
+    ) {
+      w.push({
+        level: "caution",
+        type: "底分型",
+        category: "bottom",
+        msg: "出现底分型结构，低点抬高，短期可能企稳",
+        whyBrief: "底分型=下跌结构被破坏，低点不再创新低，是趋势转折的早期信号",
+      });
     }
   }
 

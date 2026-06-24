@@ -24,7 +24,7 @@ import {
 import { MarketSentimentPanel } from "@/components/MarketSentimentPanel";
 import { TrendResearchPanel } from "@/components/TrendResearchPanel";
 import { normalizeTicker, getLevelMultipliers } from "@/lib/ticker";
-import type { Stock, StockInput } from "@/types/stock";
+import type { Stock, StockInput, EarlyWarning } from "@/types/stock";
 import type { ActionType, DecisionOutput } from "@/types/decision";
 import { countTrendDays } from "@/lib/indicators";
 import { createPlaceholderStock, recalcFromHistory } from "@/lib/risk";
@@ -72,6 +72,30 @@ function inferInvestmentStyle(sector?: string): InvestmentStyle {
   if (/半导体|芯片|AI|人工智能|算力|通信|计算机|电子|新能源|光伏|锂电|医药|生物|创新药|汽车|机器人|军工/.test(s)) return "growth";
   if (/互联网|软件|传媒|游戏|电商|云计算|大数据|区块链|金融科技/.test(s)) return "technical";
   return "balanced";
+}
+
+const LEVEL_ORDER: Record<EarlyWarning["level"], number> = { critical: 0, warning: 1, caution: 2 };
+
+function pickTopSignals(signals?: EarlyWarning[], limit = 2): EarlyWarning[] {
+  if (!signals || signals.length === 0) return [];
+  return [...signals].sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level]).slice(0, limit);
+}
+
+function SignalBadge({ w, category }: { w: EarlyWarning; category: "top" | "bottom" }) {
+  const isCritical = w.level === "critical";
+  const cls =
+    category === "top"
+      ? isCritical
+        ? "bg-red-100 text-red-700 border-red-300"
+        : "bg-orange-100 text-orange-700 border-orange-300"
+      : isCritical
+        ? "bg-emerald-100 text-emerald-700 border-emerald-300"
+        : "bg-blue-100 text-blue-700 border-blue-300";
+  return (
+    <span title={w.whyBrief} className={`text-[10px] px-1.5 py-0.5 rounded border ${cls}`}>
+      {w.type}
+    </span>
+  );
 }
 
 interface ActionHint {
@@ -1278,6 +1302,31 @@ export default function Home() {
                     <div className={`text-xs mt-1.5 px-2 py-1 rounded font-medium ${hint.bgClass} ${hint.colorClass}`}>
                       <span className="mr-1">{hint.icon}</span>{hint.text}
                     </div>
+                    {/* 见顶/企稳信号 */}
+                    <div className="mt-1.5 space-y-1">
+                      {(() => {
+                        const tops = pickTopSignals(s.topSignals, 2);
+                        return tops.length > 0 ? (
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <span className="text-[10px] text-red-600 font-bold">🔴见顶</span>
+                            {tops.map((w, i) => <SignalBadge key={`top-${i}`} w={w} category="top" />)}
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-gray-400">🔴见顶：暂无</div>
+                        );
+                      })()}
+                      {(() => {
+                        const bots = pickTopSignals(s.bottomSignals, 2);
+                        return bots.length > 0 ? (
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <span className="text-[10px] text-emerald-600 font-bold">🟢企稳</span>
+                            {bots.map((w, i) => <SignalBadge key={`bot-${i}`} w={w} category="bottom" />)}
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-gray-400">🟢企稳：暂无</div>
+                        );
+                      })()}
+                    </div>
                   </div>
                 );
               })}
@@ -1466,6 +1515,39 @@ export default function Home() {
                       </CollapsibleTrigger>
                       <CollapsibleContent className="overflow-hidden transition-all data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
                         <div className="pt-3 space-y-3">
+                          {/* 见顶/企稳信号汇总 */}
+                          <div className="space-y-2">
+                            <div className="text-xs font-bold text-slate-700 flex items-center gap-1"><TrendingUp className="w-3.5 h-3.5"/> 趋势转折信号汇总</div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div className="p-2 bg-red-50 border border-red-100 rounded">
+                                <div className="text-[10px] font-bold text-red-700 mb-1">🔴 见顶信号 ({(s.topSignals || []).length})</div>
+                                {(s.topSignals || []).length > 0 ? (
+                                  <ul className="space-y-0.5">
+                                    {pickTopSignals(s.topSignals, 4).map((w, i) => (
+                                      <li key={`top-${i}`} className="text-[11px] text-red-700 flex items-start gap-1">
+                                        <span className={`mt-0.5 w-1.5 h-1.5 rounded-full flex-shrink-0 ${w.level === "critical" ? "bg-red-500" : "bg-orange-400"}`} />
+                                        <span title={w.whyBrief}><strong>{w.type}</strong>：{w.msg}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : <div className="text-[11px] text-gray-500">暂无见顶信号</div>}
+                              </div>
+                              <div className="p-2 bg-emerald-50 border border-emerald-100 rounded">
+                                <div className="text-[10px] font-bold text-emerald-700 mb-1">🟢 企稳信号 ({(s.bottomSignals || []).length})</div>
+                                {(s.bottomSignals || []).length > 0 ? (
+                                  <ul className="space-y-0.5">
+                                    {pickTopSignals(s.bottomSignals, 4).map((w, i) => (
+                                      <li key={`bot-${i}`} className="text-[11px] text-emerald-700 flex items-start gap-1">
+                                        <span className={`mt-0.5 w-1.5 h-1.5 rounded-full flex-shrink-0 ${w.level === "critical" ? "bg-emerald-500" : "bg-blue-400"}`} />
+                                        <span title={w.whyBrief}><strong>{w.type}</strong>：{w.msg}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : <div className="text-[11px] text-gray-500">暂无企稳信号</div>}
+                              </div>
+                            </div>
+                          </div>
+
                           {/* Warnings list */}
                           {(s.warnings || []).length > 0 && (
                             <div className="space-y-1.5">

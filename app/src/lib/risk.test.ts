@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { createPlaceholderStock, recalcFromHistory, calcEarlyWarnings } from "./risk";
+import { createPlaceholderStock, recalcFromHistory, calcEarlyWarnings, detectBottomSignals } from "./risk";
+import { getTechnicalThresholds } from "./config/technical-config";
 import type { StockInput } from "@/types/stock";
 
 const base: StockInput = { name: "Test", ticker: "000001.SZ", sector: "Bank" };
@@ -18,7 +19,9 @@ describe("createPlaceholderStock", () => {
     expect(s.isPlaceholder).toBe(true);
     expect(s.close).toBe(0);
     expect(s.signals).toEqual([]);
-    expect(s.warnings).toBeUndefined();
+    expect(s.warnings).toEqual([]);
+    expect(s.topSignals).toEqual([]);
+    expect(s.bottomSignals).toEqual([]);
   });
 });
 
@@ -103,6 +106,7 @@ describe("calcEarlyWarnings", () => {
       vols: flatVolumes(9),
       rsi: 50,
       macd: 0,
+      bias5: 0,
       bias20: 0,
       volRatio: 1,
       bbPos: 50,
@@ -122,6 +126,7 @@ describe("calcEarlyWarnings", () => {
       vols: flatVolumes(30),
       rsi: 82,
       macd: 0,
+      bias5: 2,
       bias20: 0,
       volRatio: 1,
       bbPos: 50,
@@ -141,6 +146,7 @@ describe("calcEarlyWarnings", () => {
       vols: flatVolumes(30),
       rsi: 50,
       macd: 0,
+      bias5: 4,
       bias20: 20,
       volRatio: 1,
       bbPos: 50,
@@ -152,5 +158,73 @@ describe("calcEarlyWarnings", () => {
       ma20: 110,
     });
     expect(warnings.some((w) => w.type.includes("乖离"))).toBe(true);
+  });
+});
+
+
+describe("signal category", () => {
+  it("tags RSI overbought as top and RSI oversold as bottom", () => {
+    const top = calcEarlyWarnings({
+      prices: risingPrices(30),
+      vols: flatVolumes(30),
+      rsi: 82,
+      macd: 0,
+      bias5: 2,
+      bias20: 0,
+      volRatio: 1,
+      bbPos: 50,
+      consecutive: 0,
+      close: 129,
+      ret1d: 1,
+      ma5: 127,
+      ma10: 124,
+      ma20: 120,
+    });
+    const rsiTop = top.find((w) => w.type === "RSI超买");
+    expect(rsiTop?.category).toBe("top");
+
+    const bottom = calcEarlyWarnings({
+      prices: risingPrices(30),
+      vols: flatVolumes(30),
+      rsi: 15,
+      macd: 0,
+      bias5: -2,
+      bias20: 0,
+      volRatio: 1,
+      bbPos: 50,
+      consecutive: 0,
+      close: 129,
+      ret1d: -1,
+      ma5: 127,
+      ma10: 124,
+      ma20: 120,
+    });
+    const rsiBottom = bottom.find((w) => w.type === "RSI超卖");
+    expect(rsiBottom?.category).toBe("bottom");
+  });
+});
+
+describe("detectBottomSignals", () => {
+  it("detects hammer pattern", () => {
+    // 价格先跌，最后一天出现长下影线反弹（close > open，low 远低于前收和 close）
+    const prices = Array.from({ length: 15 }, (_, i) => 100 - i);
+    // 最后一天收阳线：close > prevClose
+    prices[prices.length - 1] = prices[prices.length - 2] + 2;
+    const lows = prices.map((p, i) => (i === prices.length - 1 ? p - 6 : p - 0.3));
+    const highs = prices.map((p, i) => (i === prices.length - 1 ? p + 0.3 : p + 0.3));
+    const vols = flatVolumes(15);
+    const result = detectBottomSignals({
+      prices,
+      highs,
+      lows,
+      vols,
+      cfg: getTechnicalThresholds(),
+      close: prices[prices.length - 1],
+      ret1d: 1,
+      volRatio: 0.6,
+      bbPos: 15,
+      macdHist: -0.1,
+    });
+    expect(result.some((w) => w.type === "锤子线")).toBe(true);
   });
 });

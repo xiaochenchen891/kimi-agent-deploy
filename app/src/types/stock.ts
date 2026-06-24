@@ -3,6 +3,8 @@ export interface EarlyWarning {
   type: string;
   msg: string;
   whyBrief: string;
+  /** 信号方向：top=见顶/下跌预警，bottom=企稳/反弹预警，neutral=中性趋势提示 */
+  category?: "top" | "bottom" | "neutral";
 }
 
 export interface StockDimension {
@@ -58,6 +60,10 @@ export interface Stock {
   entryZone: string;
   dim: StockDimension;
   warnings?: EarlyWarning[];
+  /** 见顶/下跌风险信号（已分类，便于卡片直接展示） */
+  topSignals?: EarlyWarning[];
+  /** 企稳/反弹信号（已分类，便于卡片直接展示） */
+  bottomSignals?: EarlyWarning[];
   isPlaceholder?: boolean;
   // 统一的关键价位（由 recalcFromHistory / decision-engine 统一计算）
   support?: number;
