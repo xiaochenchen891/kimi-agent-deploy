@@ -1302,28 +1302,44 @@ export default function Home() {
                     <div className={`text-xs mt-1.5 px-2 py-1 rounded font-medium ${hint.bgClass} ${hint.colorClass}`}>
                       <span className="mr-1">{hint.icon}</span>{hint.text}
                     </div>
-                    {/* 见顶/企稳信号 */}
+                    {/* 见顶/企稳信号（经共振/量价过滤后展示） */}
                     <div className="mt-1.5 space-y-1">
                       {(() => {
                         const tops = pickTopSignals(s.topSignals, 2);
-                        return tops.length > 0 ? (
-                          <div className="flex items-center gap-1 flex-wrap">
-                            <span className="text-[10px] text-red-600 font-bold">🔴见顶</span>
-                            {tops.map((w, i) => <SignalBadge key={`top-${i}`} w={w} category="top" />)}
-                          </div>
-                        ) : (
-                          <div className="text-[10px] text-gray-400">🔴见顶：暂无</div>
-                        );
-                      })()}
-                      {(() => {
                         const bots = pickTopSignals(s.bottomSignals, 2);
-                        return bots.length > 0 ? (
-                          <div className="flex items-center gap-1 flex-wrap">
-                            <span className="text-[10px] text-emerald-600 font-bold">🟢企稳</span>
-                            {bots.map((w, i) => <SignalBadge key={`bot-${i}`} w={w} category="bottom" />)}
-                          </div>
-                        ) : (
-                          <div className="text-[10px] text-gray-400">🟢企稳：暂无</div>
+                        const hasStrongTop = tops.some((w) => w.level !== "caution");
+                        const hasStrongBot = bots.some((w) => w.level !== "caution");
+                        const conflict = hasStrongTop && hasStrongBot;
+
+                        if (conflict) {
+                          return (
+                            <div className="text-[10px] text-orange-600 font-bold">⚠️ 信号矛盾，观望</div>
+                          );
+                        }
+
+                        return (
+                          <>
+                            {tops.length > 0 ? (
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <span className={`text-[10px] font-bold ${hasStrongTop ? "text-red-600" : "text-orange-500"}`}>
+                                  {hasStrongTop ? "🔴见顶" : "🔶见顶观察"}
+                                </span>
+                                {tops.map((w, i) => <SignalBadge key={`top-${i}`} w={w} category="top" />)}
+                              </div>
+                            ) : (
+                              <div className="text-[10px] text-gray-400">🔴见顶：暂无</div>
+                            )}
+                            {bots.length > 0 ? (
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <span className={`text-[10px] font-bold ${hasStrongBot ? "text-emerald-600" : "text-blue-500"}`}>
+                                  {hasStrongBot ? "🟢企稳" : "🔷企稳观察"}
+                                </span>
+                                {bots.map((w, i) => <SignalBadge key={`bot-${i}`} w={w} category="bottom" />)}
+                              </div>
+                            ) : (
+                              <div className="text-[10px] text-gray-400">🟢企稳：暂无</div>
+                            )}
+                          </>
                         );
                       })()}
                     </div>

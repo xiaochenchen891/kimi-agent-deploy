@@ -1,3 +1,5 @@
+export type SignalDimension = "price" | "momentum" | "divergence" | "volume" | "position" | "neutral";
+
 export interface EarlyWarning {
   level: "critical" | "warning" | "caution";
   type: string;
@@ -5,6 +7,8 @@ export interface EarlyWarning {
   whyBrief: string;
   /** 信号方向：top=见顶/下跌预警，bottom=企稳/反弹预警，neutral=中性趋势提示 */
   category?: "top" | "bottom" | "neutral";
+  /** 信号维度：price=价格结构/K线形态，momentum=动量指标，divergence=背离，volume=量能，position=位置/乖离/布林带，neutral=中性提示 */
+  dimension?: SignalDimension;
 }
 
 export interface StockDimension {
