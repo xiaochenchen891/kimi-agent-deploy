@@ -91,6 +91,11 @@ describe("makeDecision", () => {
     expect(high.targetPositionPct).toBeGreaterThan(low.targetPositionPct);
   });
 
+  it("keeps final target aligned with risk tolerance when risk check does not override", () => {
+    const result = makeDecision(baseInput({ tech: 70, sent: 70, fund: 70, userPct: 10, riskTolerance: "high" }));
+    expect(result.finalTargetPositionPct).toBe(result.targetPositionPct);
+  });
+
   it("includes trigger for each action", () => {
     const result = makeDecision(baseInput());
     expect(result.trigger.length).toBeGreaterThan(0);

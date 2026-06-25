@@ -437,11 +437,11 @@ export function makeDecision(input: DecisionInput): DecisionOutput {
   const finalAction = moreConservativeAction(decision.action, riskCheck.suggestedAction);
   let finalTargetPositionPct: number;
   if (finalAction === riskCheck.suggestedAction && finalAction === decision.action) {
-    finalTargetPositionPct = Math.min(decision.targetPct, riskCheck.suggestedTargetPct);
+    finalTargetPositionPct = Math.min(targetPositionPct, riskCheck.suggestedTargetPct);
   } else if (finalAction === riskCheck.suggestedAction) {
     finalTargetPositionPct = riskCheck.suggestedTargetPct;
   } else {
-    finalTargetPositionPct = decision.targetPct;
+    finalTargetPositionPct = targetPositionPct;
   }
   const finalActionLabel = finalAction === decision.action ? decision.label : getActionLabel(finalAction);
 

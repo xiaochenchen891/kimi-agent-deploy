@@ -50,6 +50,23 @@ describe("recalcFromHistory", () => {
     expect(high.riskScore).toBeLessThan(low.riskScore);
   });
 
+  it("includes OBV divergence in risk score", () => {
+    // 构造两段几乎相同的价格序列，只有最后一天成交量不同
+    // 前段横盘，随后 4 天放量上涨，最后一天下跌：baseline 放量下跌（obv 跌破均线），divergence 缩量下跌（obv 仍在均线上方）
+    const prices = Array.from({ length: 25 }, () => 100)
+      .concat([102, 104, 106, 108])
+      .concat([106]);
+    const baselineVols = Array.from({ length: 29 }, () => 10000).concat([100000]);
+    const divergenceVols = Array.from({ length: 29 }, () => 10000).concat([100]);
+
+    const baseline = recalcFromHistory(createPlaceholderStock(base), prices, baselineVols);
+    const divergence = recalcFromHistory(createPlaceholderStock(base), prices, divergenceVols);
+
+    expect(baseline.dim.obv).toBe(0);
+    expect(divergence.dim.obv).toBeGreaterThan(0);
+    expect(divergence.riskScore).toBeGreaterThan(baseline.riskScore);
+  });
+
   it("calibrates predScore base from backtest results", () => {
     const prices = risingPrices(30);
     const vols = flatVolumes(30);

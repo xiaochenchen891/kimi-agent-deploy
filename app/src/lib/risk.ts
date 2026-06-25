@@ -199,9 +199,9 @@ export function recalcFromHistory(
     dAdx = dmi.pdi > dmi.mdi ? rc.adx.uptrend : rc.adx.downtrend; // 上升趋势风险小，下降趋势风险大
   }
 
-  const rawRisk = Math.round(db + dr + du + dv + dbb + dm);
+  const rawRisk = Math.round(db + dr + du + dv + dbb + dm + dmHist + dKdj + dObv + dAdx);
   const riskCfg = getRiskConfig();
-  const riskScore = Math.max(riskCfg.riskScoreMin, rawRisk - riskAppetite * riskCfg.riskAppetiteFactor);
+  const riskScore = Math.max(riskCfg.riskScoreMin, Math.min(100, rawRisk - riskAppetite * riskCfg.riskAppetiteFactor));
 
   // Prediction score：默认基准 52，根据历史回测超额收益与胜率动态校准
   const psCfg = riskCfg.predScore;
@@ -213,8 +213,8 @@ export function recalcFromHistory(
   else ps -= psCfg.macdNeutralBonus;
   if (ret1d > cfg.ret1d.significant) ps += psCfg.ret1dBonus;
   else if (ret1d < cfg.ret1d.significantFall) ps -= psCfg.ret1dBonus;
-  if (bias5 > cfg.bias5.overbought) ps += psCfg.bias5Bonus;
-  else if (bias5 < -3) ps += psCfg.bias5Bonus;
+  if (bias5 > cfg.bias5.overbought) ps -= psCfg.bias5Bonus;
+  else if (bias5 < cfg.bias5.oversold) ps += psCfg.bias5Bonus;
   ps += Math.round(riskAppetite * psCfg.riskAppetiteFactor);
   const predScore = Math.max(psCfg.clampMin, Math.min(psCfg.clampMax, ps));
 
