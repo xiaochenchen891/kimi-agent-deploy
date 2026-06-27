@@ -83,6 +83,50 @@ function secondsAgo(iso: string): number {
   return Math.round((Date.now() - new Date(iso).getTime()) / 1000);
 }
 
+export interface EmergencyAdvice {
+  action: "EMERGENCY_REDUCE" | "STRONG_REDUCE";
+  label: string;
+  color: string;
+  bg: string;
+  schemes: Array<{ name: string; desc: string; color: "red" | "orange" | "green" | "yellow" }>;
+}
+
+export function getEmergencyAdvice(dailyChange: number | undefined, support?: number): EmergencyAdvice | null {
+  if (dailyChange === undefined || dailyChange === null) return null;
+
+  // 科创板/创业板 涨跌停 20%，-7% 以上为严重异常
+  if (dailyChange <= -7) {
+    return {
+      action: "EMERGENCY_REDUCE",
+      label: "🔴 紧急减仓",
+      color: "#dc2626",
+      bg: "#fef2f2",
+      schemes: [
+        { name: "A-止损", desc: `立即清仓，亏损锁定约 ${dailyChange}%`, color: "red" },
+        { name: "B-分批减仓（推荐）", desc: "先减 50%，反弹再减 30%，跌破支撑清仓", color: "orange" },
+        { name: "C-持仓观望", desc: `设移动止损 ${support ? support.toFixed(2) : ""} 元，跌破执行`, color: "green" },
+      ],
+    };
+  }
+
+  // 单日跌 5-7%：预警级别
+  if (dailyChange <= -5) {
+    return {
+      action: "STRONG_REDUCE",
+      label: "🟠 强烈减仓",
+      color: "#ea580c",
+      bg: "#fff7ed",
+      schemes: [
+        { name: "A-减仓一半", desc: "减仓 50% 避险", color: "orange" },
+        { name: "B-减仓三分之一", desc: "减仓 30%，观察后续", color: "yellow" },
+        { name: "C-持有", desc: "设止损位，密切观察", color: "green" },
+      ],
+    };
+  }
+
+  return null;
+}
+
 function buildEvidenceConclusion(decision: DecisionOutput, currentPositionPct?: number): string {
   const current = currentPositionPct ?? 0;
   const target = decision.finalTargetPositionPct;

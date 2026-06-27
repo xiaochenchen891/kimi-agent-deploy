@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine, ReferenceDot, ReferenceArea, ResponsiveContainer, Legend } from "recharts";
 import { Card, CardContent } from "@/components/ui/card";
 
@@ -40,10 +40,11 @@ const C_SUPPORT = "#16a34a";
 const C_RESIST = "#dc2626";
 const C_STOP = "#f97316";
 
-export default function PriceChart({ ticker: _ticker, name, ma10, ma5, close, support, resistance, stopLoss, addLow, addHigh, hasAddZone, realtimePrice, realtimeChangePct, history }: PriceChartProps) {
+export default function PriceChart({ ticker: _ticker, name, ma10: _ma10, ma5: _ma5, close, support, resistance, stopLoss, addLow, addHigh, hasAddZone, realtimePrice, realtimeChangePct, history }: PriceChartProps) {
   const displayPrice = realtimePrice || close;
   const isUp = (realtimeChangePct || 0) > 0;
   const isDown = (realtimeChangePct || 0) < 0;
+  const [period, setPeriod] = useState<"1M" | "3M">("3M");
 
   // 关键价位由父组件统一传入（来自 calcKeyLevels），避免和决策面板/卡片不一致
   const levels = useMemo(
@@ -53,12 +54,11 @@ export default function PriceChart({ ticker: _ticker, name, ma10, ma5, close, su
 
   // Build real historical data from the passed history.
   // If history is not available, fall back to a minimal placeholder series.
-  const data: PriceData[] = useMemo(() => {
+  const fullData: PriceData[] = useMemo(() => {
     if (history && history.dates.length > 0 && history.closes.length > 0) {
       const len = Math.min(history.dates.length, history.closes.length);
-      const startIdx = 0; // 展示全部传入的历史数据，由父组件控制周期
       const series: PriceData[] = [];
-      for (let i = startIdx; i < len; i++) {
+      for (let i = 0; i < len; i++) {
         const closes = history.closes.slice(Math.max(0, i - 4), i + 1);
         const closes10 = history.closes.slice(Math.max(0, i - 9), i + 1);
         series.push({
@@ -82,7 +82,14 @@ export default function PriceChart({ ticker: _ticker, name, ma10, ma5, close, su
       ma5: null,
       ma10: null,
     }];
-  }, [history, displayPrice, close, ma5, ma10, realtimePrice]);
+  }, [history, displayPrice, realtimePrice]);
+
+  // 按周期切换：1M≈22个交易日，3M≈66个交易日
+  const data = useMemo(() => {
+    const limit = period === "1M" ? 22 : 66;
+    if (fullData.length <= limit) return fullData;
+    return fullData.slice(fullData.length - limit);
+  }, [fullData, period]);
 
   if (data.length === 0) return null;
 
@@ -95,18 +102,36 @@ export default function PriceChart({ ticker: _ticker, name, ma10, ma5, close, su
   return (
     <Card className="overflow-hidden">
       <CardContent className="p-3">
-        {/* ─── Header with Name + Realtime Price + S/R Levels ─── */}
-        <div className="flex items-center justify-between mb-2 flex-wrap gap-1">
-          <div>
-            <div className="font-bold text-sm">{name}</div>
-            {realtimePrice ? (
-              <div className={`text-xs font-bold ${isUp ? "text-red-600" : isDown ? "text-emerald-600" : ""}`}>
-                实时 {realtimePrice.toFixed(2)}
-                {realtimeChangePct !== undefined && ` (${realtimeChangePct > 0 ? "+" : ""}${realtimeChangePct.toFixed(2)}%)`}
-              </div>
-            ) : (
-              <div className="text-xs text-muted-foreground">昨收 {close.toFixed(2)}</div>
-            )}
+        {/* ─── Header with Name + Realtime Price + Period Toggle + S/R Levels ─── */}
+        <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
+          <div className="flex items-center gap-3 flex-wrap">
+            <div>
+              <div className="font-bold text-sm">{name}</div>
+              {realtimePrice ? (
+                <div className={`text-xs font-bold ${isUp ? "text-red-600" : isDown ? "text-emerald-600" : ""}`}>
+                  实时 {realtimePrice.toFixed(2)}
+                  {realtimeChangePct !== undefined && ` (${realtimeChangePct > 0 ? "+" : ""}${realtimeChangePct.toFixed(2)}%)`}
+                </div>
+              ) : (
+                <div className="text-xs text-muted-foreground">昨收 {close.toFixed(2)}</div>
+              )}
+            </div>
+            <div className="flex items-center bg-slate-100 rounded-lg p-0.5">
+              {(["1M", "3M"] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPeriod(p)}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition ${
+                    period === p
+                      ? "bg-white text-slate-800 shadow-sm"
+                      : "text-slate-500 hover:text-slate-700"
+                  }`}
+                >
+                  {p === "1M" ? "1个月" : "3个月"}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="flex gap-2 text-xs flex-wrap">
             <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200">

@@ -73,3 +73,12 @@
     @apply bg-background text-foreground;
   }
 }
+/* 暴跌应急卡片脉冲动画 */
+@keyframes emergency-pulse {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgb(220 38 38 / 0.4); }
+  50% { opacity: 0.85; box-shadow: 0 0 0 8px rgb(220 38 38 / 0); }
+}
+
+.animate-emergency-pulse {
+  animation: emergency-pulse 1.5s infinite;
+}

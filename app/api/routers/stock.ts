@@ -113,6 +113,7 @@ interface LimitUpStats {
 
 // 服务端内部缓存：按交易日避免重复调用
 const sectorRankingCache = new Map<string, Promise<SectorRankingResult>>();
+const industryRankingCache = new Map<string, Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }>>();
 const limitUpStatsCache = new Map<string, Promise<LimitUpStats>>();
 
 let thsSectorNamesCache: Map<string, string> | null = null;
@@ -332,6 +333,138 @@ async function getSectorRankingImpl(tradeDate: string, ticker?: string): Promise
   }
 
   return result;
+}
+
+// 🆕 真实行业板块排名（基于 stock_basic 行业 + 个股日涨幅）
+export async function getIndustryRanking(tradeDate: string): Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }> {
+  if (!industryRankingCache.has(tradeDate)) {
+    industryRankingCache.set(tradeDate, getIndustryRankingImpl(tradeDate));
+  }
+  return industryRankingCache.get(tradeDate)!;
+}
+
+async function getIndustryRankingImpl(tradeDate: string): Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }> {
+  const empty = { topGainers: [] as SectorInfo[], topLosers: [] as SectorInfo[] };
+  try {
+    const [dailyRes, basicMap] = await Promise.all([
+      callTushare("daily", { trade_date: tradeDate }, "ts_code,pct_chg"),
+      getStockBasicMap(),
+    ]);
+    const items: any[][] = dailyRes.data?.items || [];
+    if (items.length === 0) return empty;
+
+    const industryMap = new Map<string, number[]>();
+    for (const item of items) {
+      const tsCode = String(item[0]);
+      const pctChg = Number(item[1]) || 0;
+      const industry = basicMap.get(tsCode)?.industry;
+      if (!industry) continue;
+      if (!industryMap.has(industry)) industryMap.set(industry, []);
+      industryMap.get(industry)!.push(pctChg);
+    }
+
+    const sectors: SectorInfo[] = [];
+    industryMap.forEach((returns, industry) => {
+      if (returns.length < 3) return; // 过滤样本过少的行业
+      const avg = returns.reduce((a, b) => a + b, 0) / returns.length;
+      sectors.push({
+        code: industry,
+        name: industry,
+        pctChg: avg,
+        rank: 0,
+        upNums: returns.filter((r) => r > 0).length,
+      });
+    });
+
+    const byPct = [...sectors].sort((a, b) => b.pctChg - a.pctChg);
+    byPct.forEach((s, i) => (s.rank = i + 1));
+
+    return {
+      topGainers: byPct.slice(0, 10),
+      topLosers: byPct.slice(-10).reverse(),
+    };
+  } catch (e: any) {
+    console.warn(`[industryRanking] ${tradeDate} 失败:`, e.message);
+    return empty;
+  }
+}
+
+// 行业 -> 关联概念关键词映射（用于展示持仓相关主题板块）
+const INDUSTRY_TO_SECTOR_KEYWORDS: Record<string, string[]> = {
+  "能源金属": ["锂", "钴", "镍", "稀土", "盐湖提锂", "动力电池回收"],
+  "有色金属": ["锂", "钴", "镍", "稀土", "有色", "钨", "钼"],
+  "电池": ["锂电池", "固态电池", "动力电池", "钠离子电池", "储能"],
+  "通信设备": ["CPO", "光芯片", "光模块", "光通信", "光互连", "算力", "6G", "卫星通信", "卫星导航", "射频"],
+  "消费电子": ["消费电子", "无线充电", "智能音箱", "AI手机", "智能穿戴"],
+  "电子": ["消费电子", "射频", "6G", "卫星通信", "卫星导航", "PCB", "半导体", "芯片", "CPO", "光芯片"],
+  "半导体": ["光芯片", "CPO", "半导体", "算力芯片", "Chiplet", "存储芯片"],
+  "计算机": ["算力", "AI算力", "数据中心", "云计算", "边缘计算"],
+  "国防军工": ["卫星通信", "卫星导航", "6G", "军工信息化", "商业航天"],
+  "汽车": ["智能汽车", "无人驾驶", "车联网", "新能源汽车", "一体化压铸"],
+  "电力": ["电力", "虚拟电厂", "绿电", "储能"],
+  "医药": ["创新药", "CXO", "医疗器械", "中药", "减肥药"],
+  "化工": ["氟化工", "磷化工", "锂电池", "固态电池"],
+  "机械设备": ["机器人", "工业母机", "智能制造", "风电设备", "光伏设备"],
+  "传媒": ["短剧游戏", "文化传媒", "AI应用", "多模态AI"],
+};
+
+function getSectorKeywordsForStock(basic?: { name: string; industry: string }): string[] {
+  if (!basic) return [];
+  const keywords = new Set<string>();
+  const industry = basic.industry;
+  if (INDUSTRY_TO_SECTOR_KEYWORDS[industry]) {
+    INDUSTRY_TO_SECTOR_KEYWORDS[industry].forEach((k) => keywords.add(k));
+  }
+  // 根据股票名称补充关键词
+  const name = basic.name;
+  if (name.includes("锂") || name.includes("赣锋") || name.includes("天齐") || name.includes("融捷")) {
+    ["锂", "锂电池", "盐湖提锂"].forEach((k) => keywords.add(k));
+  }
+  if (name.includes("光") || name.includes("仕佳") || name.includes("源杰") || name.includes("新易盛") || name.includes("中际")) {
+    ["光芯片", "CPO", "光模块", "光通信", "光互连", "算力"].forEach((k) => keywords.add(k));
+  }
+  if (name.includes("通信") || name.includes("信维") || name.includes("射频")) {
+    ["射频", "6G", "卫星通信", "卫星导航", "消费电子"].forEach((k) => keywords.add(k));
+  }
+  return Array.from(keywords);
+}
+
+export interface RelatedSectorInfo {
+  ticker: string;
+  name: string;
+  sectors: SectorInfo[];
+}
+
+// 🆕 获取持仓股票关联的概念板块涨跌幅
+export async function getRelatedSectors(tradeDate: string, tickers: string[]): Promise<RelatedSectorInfo[]> {
+  if (!tickers || tickers.length === 0) return [];
+  try {
+    const [ranking, basicMap] = await Promise.all([
+      getSectorRanking(tradeDate),
+      getStockBasicMap(),
+    ]);
+    const allSectors = ranking.sectors;
+
+    return tickers.map((ticker) => {
+      const tsCode = normalizeTicker(ticker);
+      const basic = basicMap.get(tsCode);
+      const keywords = getSectorKeywordsForStock(basic);
+      const matched = keywords.length > 0
+        ? allSectors
+            .filter((s) => keywords.some((k) => s.name.includes(k)))
+            .sort((a, b) => b.pctChg - a.pctChg)
+            .slice(0, 8)
+        : [];
+      return {
+        ticker,
+        name: basic?.name || ticker,
+        sectors: matched,
+      };
+    });
+  } catch (e: any) {
+    console.warn(`[relatedSectors] ${tradeDate} 失败:`, e.message);
+    return [];
+  }
 }
 
 // 🆕 计算连板统计（基于最近 10 日 limit_list_d）
@@ -1196,11 +1329,16 @@ export const stockRouter = createRouter({
     }),
 
   getMarketSentiment: publicQuery
-    .input(z.object({ ticker: z.string().optional(), focusKeywords: z.array(z.string()).optional() }))
+    .input(z.object({
+      ticker: z.string().optional(),
+      focusKeywords: z.array(z.string()).optional(),
+      holdings: z.array(z.string()).optional(),
+    }))
     .query(async ({ input }) => {
       const lastTradeDate = await getLatestTradeDateWithData();
       const keywordKey = (input.focusKeywords || []).join(",");
-      const cacheKey = getMarketSentimentCacheKey(lastTradeDate, input.ticker) + `:${keywordKey}`;
+      const holdingsKey = (input.holdings || []).join(",");
+      const cacheKey = getMarketSentimentCacheKey(lastTradeDate, input.ticker) + `:${keywordKey}:${holdingsKey}`;
       const cached = marketSentimentCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now()) {
         return cached.data;
@@ -1215,6 +1353,8 @@ export const stockRouter = createRouter({
 
       let topGainers: SectorInfo[] = [];
       let topLosers: SectorInfo[] = [];
+      let industryTopGainers: SectorInfo[] = [];
+      let industryTopLosers: SectorInfo[] = [];
       let focusSectors: SectorInfo[] = [];
       let sectorDistribution: { name: string; upNums: number }[] = [];
       let limitUpStats: LimitUpStats = { total: 0, first: 0, second: 0, third: 0, fourth: 0, fifth: 0, ultra: 0 };
@@ -1226,6 +1366,7 @@ export const stockRouter = createRouter({
       let usStockConcepts: Array<{ symbol: string; label: string; name: string; price: number; change: number; changePct: number; time: string }> = [];
       let stockIndustry: string | undefined;
       let stockSectorContext: { name: string; pctChg: number; rankByPct: number; position: string } | undefined;
+      let relatedSectors: RelatedSectorInfo[] = [];
       let compositeScore: number | undefined;
       let compositeSignal: string | undefined;
       let compositeMainForce: string | undefined;
@@ -1248,7 +1389,7 @@ export const stockRouter = createRouter({
           marketDataStatus = "no_data";
         }
 
-        // 2. 市场面：板块涨幅排名 + 个股行业相对位置
+        // 2. 市场面：概念板块涨幅排名 + 个股行业相对位置
         try {
           const ranking = await getSectorRanking(lastTradeDate, input.ticker);
           topGainers = ranking.topGainers;
@@ -1259,6 +1400,24 @@ export const stockRouter = createRouter({
           stockSectorContext = ranking.stockSectorContext;
         } catch (e: any) {
           console.warn("[market] 板块数据获取失败:", e.message);
+        }
+
+        // 2.1 市场面：真实行业板块排名（过滤概念 noise）
+        try {
+          const industryRanking = await getIndustryRanking(lastTradeDate);
+          industryTopGainers = industryRanking.topGainers;
+          industryTopLosers = industryRanking.topLosers;
+        } catch (e: any) {
+          console.warn("[market] 行业板块数据获取失败:", e.message);
+        }
+
+        // 2.2 市场面：持仓股票关联板块（个股 -> 主题概念映射）
+        if (input.holdings && input.holdings.length > 0) {
+          try {
+            relatedSectors = await getRelatedSectors(lastTradeDate, input.holdings);
+          } catch (e: any) {
+            console.warn("[market] 关联板块数据获取失败:", e.message);
+          }
         }
 
         // 2.5 情绪面：涨停个股的行业分布
@@ -1366,6 +1525,7 @@ export const stockRouter = createRouter({
         upDownRatio,
         strongSectors, weakSectors,
         topGainers, topLosers,
+        industryTopGainers, industryTopLosers,
         focusSectors,
         sectorDistribution,
         limitUpStats,
@@ -1379,6 +1539,7 @@ export const stockRouter = createRouter({
         mainlineSectorStats,
         stockIndustry,
         stockSectorContext,
+        relatedSectors,
         compositeScore,
         compositeSignal,
         compositeMainForce,

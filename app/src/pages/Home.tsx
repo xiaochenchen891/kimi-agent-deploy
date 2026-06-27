@@ -10,6 +10,7 @@ import { TrendingUp, ArrowUp, ArrowDown, AlertTriangle, BarChart3, LayoutGrid, W
 import { trpc } from "@/providers/trpc";
 import { useAuth } from "@/hooks/useAuth";
 import { useDebounce } from "@/hooks/useDebounce";
+import { StopLossAlertWatcher } from "@/components/StopLossAlertWatcher";
 import PriceChart from "@/components/PriceChart";
 import {
   clampUserPct,
@@ -23,6 +24,8 @@ import {
 } from "@/lib/share-state";
 import { MarketSentimentPanel } from "@/components/MarketSentimentPanel";
 import { TrendResearchPanel } from "@/components/TrendResearchPanel";
+import { PreMarketBrief } from "@/components/PreMarketBrief";
+import { getEmergencyAdvice } from "@/components/decision-engine/DecisionPanel";
 import { normalizeTicker, getLevelMultipliers } from "@/lib/ticker";
 import type { Stock, StockInput, EarlyWarning } from "@/types/stock";
 import type { ActionType, DecisionOutput } from "@/types/decision";
@@ -539,7 +542,7 @@ export default function Home() {
   );
 
   const { data: marketSentiment, refetch: refetchMarketSentiment } = trpc.stock.getMarketSentiment.useQuery(
-    { focusKeywords },
+    { focusKeywords, holdings: stockData.map((s) => s.ticker) },
     { enabled: stockData.length > 0, staleTime: 5 * 60 * 1000, refetchInterval: 60 * 1000 }
   );
 
@@ -721,6 +724,13 @@ export default function Home() {
     const dateStr = `${d.getMonth() + 1}/${d.getDate()} 周${weekdays[d.getDay()]}`;
     document.title = `中长线持仓仓位管理系统 ${dateStr}`;
   }, [currentDate]);
+
+  // 请求浏览器桌面通知权限，用于止损线提醒
+  useEffect(() => {
+    if ("Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => { /* ignore */ });
+    }
+  }, []);
 
   // === Position storage ===
   const [userPcts, setUserPcts] = useState<number[]>(() => {
@@ -954,7 +964,9 @@ export default function Home() {
   const rawAllocs = stockData.map((s, i) => calcAlloc(s, safeUserPcts[i]));
   const aiPcts = normalizeAllocs(rawAllocs, { maxPcts: stockData.map((s) => calcAllocMax(s)) });
   const diffs = safeUserPcts.map((u: number, i: number) => aiPcts[i] - u);
+  // 正确的仓位计算：所有个股仓位百分比之和；若超过 100% 说明使用了杠杆
   const totalUser = safeUserPcts.reduce((a: number, b: number) => a + b, 0);
+  const isLeveraged = totalUser > 100;
 
   // ═══ Risk Appetite: higher AI alloc = higher risk tolerance ═══
   const riskAppetites = useMemo(() => {
@@ -1244,6 +1256,8 @@ export default function Home() {
       <main className="container mx-auto px-4 py-6 space-y-6">
 
         {/* ═══════ EXTERNAL EVENT ALERTS ═══════ */}
+        <PreMarketBrief holdings={displayStocks} positions={safeUserPcts} />
+        <StopLossAlertWatcher stocks={displayStocks} />
 
         {/* ═══════ EMPTY STATE ═══════ */}
         {stockData.length === 0 && (
@@ -1276,34 +1290,19 @@ export default function Home() {
               <div className="text-xs text-muted-foreground">{stockData.length > 0 ? "实时跟踪中" : "请添加股票"}</div>
             </CardContent>
           </Card>
-          <Card className="bg-purple-50 border-purple-300">
-            <CardContent className="p-3">
-              <div className="text-xs text-purple-600 font-bold">平均风险分</div>
-              <div className="text-xl font-black text-purple-700">{
-                (() => {
-                  const real = displayStocks.filter(x => !x.isPlaceholder);
-                  return real.length > 0 ? Math.round(real.reduce((s, x) => s + x.riskScore, 0) / real.length) : "-";
-                })()
-              }</div>
-              <div className="text-xs text-muted-foreground">{
-                (() => {
-                  const real = displayStocks.filter(x => !x.isPlaceholder);
-                  return real.length > 0 ? `${real.length}只平均` : "加载中";
-                })()
-              }</div>
-            </CardContent>
-          </Card>
-          <Card className="bg-emerald-50 border-emerald-300">
-            <CardContent className="p-3">
-              <div className="text-xs text-emerald-600 font-bold">你的仓位</div>
-              <div className="text-2xl font-black text-emerald-700">{totalUser}%</div>
-              <div className="text-xs text-muted-foreground">{
-                totalUser >= DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct
-                  ? (totalUser > DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct ? "超仓！" : "达到上限")
-                  : `余${DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct - totalUser}%`
-              }</div>
-            </CardContent>
-          </Card>
+          {!isLeveraged && (
+            <Card className="bg-emerald-50 border-emerald-300">
+              <CardContent className="p-3">
+                <div className="text-xs text-emerald-600 font-bold">你的仓位</div>
+                <div className="text-2xl font-black text-emerald-700">{totalUser}%</div>
+                <div className="text-xs text-muted-foreground">{
+                  totalUser >= DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct
+                    ? (totalUser > DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct ? "超仓！" : "达到上限")
+                    : `余${DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct - totalUser}%`
+                }</div>
+              </CardContent>
+            </Card>
+          )}
         </div>
 
         {/* Focus keywords editor */}
@@ -1381,6 +1380,8 @@ export default function Home() {
                 const isSelected = selectedTicker === s.ticker;
                 // 以统一的 AI 仓位评分 diff 作为主要提示依据，与仓位调整 tab 同源
                 const hint = getStockActionHint(stockDecisions[s.ticker]);
+                const dailyChange = rt?.changePct ?? s.ret1d;
+                const emergency = getEmergencyAdvice(dailyChange, support);
                 return (
                   <div
                     key={s.ticker}
@@ -1433,6 +1434,21 @@ export default function Home() {
                       <span className="text-emerald-600">支撑{support.toFixed(1)}</span> | <span className="text-red-600">压力{resistance.toFixed(1)}</span>
                     </div>
                     {(() => {
+                      const change = rt?.changePct ?? s.ret1d;
+                      if (change <= -7) {
+                        return (
+                          <div className="text-[10px] mt-1.5 px-2 py-0.5 rounded-full border inline-block font-bold bg-rose-100 text-rose-700 border-rose-300">
+                            趋势急转 · 单日暴跌{change.toFixed(1)}%
+                          </div>
+                        );
+                      }
+                      if (change <= -5) {
+                        return (
+                          <div className="text-[10px] mt-1.5 px-2 py-0.5 rounded-full border inline-block font-bold bg-orange-100 text-orange-700 border-orange-300">
+                            转弱观察 · 单日大跌{change.toFixed(1)}%
+                          </div>
+                        );
+                      }
                       const isBull = s.ma5 > s.ma10 && s.ma10 > s.ma20;
                       const isBear = s.ma5 < s.ma10 && s.ma10 < s.ma20;
                       const trendLabel = isBull ? "上升趋势" : isBear ? "下降趋势" : "震荡趋势";
@@ -1443,9 +1459,28 @@ export default function Home() {
                         </div>
                       );
                     })()}
-                    <div className={`text-xs mt-1.5 px-2 py-1 rounded font-medium ${hint.bgClass} ${hint.colorClass}`}>
-                      <span className="mr-1">{hint.icon}</span>{hint.text}
-                    </div>
+                    {emergency ? (
+                      <div className="text-xs mt-1.5 px-2 py-1 rounded font-bold bg-rose-50 border-2 border-rose-500 text-rose-700 animate-emergency-pulse">
+                        {emergency.label}
+                      </div>
+                    ) : (
+                      <div className={`text-xs mt-1.5 px-2 py-1 rounded font-medium ${hint.bgClass} ${hint.colorClass}`}>
+                        <span className="mr-1">{hint.icon}</span>{hint.text}
+                      </div>
+                    )}
+                    {emergency && (
+                      <div className="mt-2 p-2 bg-orange-50 rounded-md border border-orange-200">
+                        <div className="text-[10px] text-orange-600 font-bold mb-0.5">建议操作</div>
+                        {(() => {
+                          const recommended = emergency.schemes.find((s) => s.name.includes("推荐")) ?? emergency.schemes[1] ?? emergency.schemes[0];
+                          return recommended ? (
+                            <div className="text-[10px] text-slate-700">
+                              <strong>{recommended.name.replace("（推荐）", "")}</strong>：{recommended.desc}
+                            </div>
+                          ) : null;
+                        })()}
+                      </div>
+                    )}
                     {/* 见顶/企稳信号（经共振/量价过滤后展示） */}
                     <div className="mt-1.5 space-y-1">
                       {(() => {
@@ -1613,7 +1648,7 @@ export default function Home() {
               {diffs.filter((d: number) => d < 0).length > 0 && (
                 <Card className="rounded-2xl border-orange-200 shadow-sm"><CardHeader className="bg-orange-50/60 pb-2 pt-3 rounded-t-2xl"><CardTitle className="text-sm flex items-center gap-1.5 text-orange-700"><ArrowDown className="w-4 h-4"/> 降低</CardTitle></CardHeader><CardContent className="p-3">{stockData.map((s, idx) => diffs[idx] < 0 ? <div key={s.ticker} className="flex justify-between py-1.5 text-sm border-b border-slate-50 last:border-0"><span className="font-medium text-slate-700">{s.name}</span><span className="text-orange-500 font-semibold">{diffs[idx]}%</span></div> : null)}</CardContent></Card>
               )}
-              <Card className="rounded-2xl border-amber-200 shadow-sm"><CardContent className="p-4"><div className="font-bold text-amber-700 text-sm mb-2 flex items-center gap-1.5"><Info className="w-4 h-4"/> 纪律</div><ul className="text-xs text-amber-700/80 space-y-1.5"><li>• 加重分 2-3 次</li><li>• 降低先减 1/3</li><li>• 总仓位 {totalUser}% {totalUser > 100 ? "超仓！" : totalUser < 100 ? `余 ${100-totalUser}%` : "满仓"}</li></ul></CardContent></Card>
+              <Card className="rounded-2xl border-amber-200 shadow-sm"><CardContent className="p-4"><div className="font-bold text-amber-700 text-sm mb-2 flex items-center gap-1.5"><Info className="w-4 h-4"/> 纪律</div><ul className="text-xs text-amber-700/80 space-y-1.5"><li>• 加重分 2-3 次</li><li>• 降低先减 1/3</li><li>• {isLeveraged ? "使用杠杆/融资时，请严格控制单票风险与整体回撤" : `总仓位 ${totalUser}% ${totalUser > 100 ? "超仓！" : totalUser < 100 ? `余 ${100-totalUser}%` : "满仓"}`}</li></ul></CardContent></Card>
             </div>
           </TabsContent>
 
@@ -2162,18 +2197,20 @@ export default function Home() {
 
           {/* Tab: Trend Research */}
           <TabsContent value="trend" className="space-y-6 mt-6">
-            {selectedTicker ? (
-              <TrendResearchPanel
-                ticker={selectedTicker}
-                decision={selectedStockDecision}
-                decisionLoading={stockDecisionsLoading}
-                decisionError={stockDecisionsError}
-                currentPositionPct={safeUserPcts[displayStocks.findIndex(x => x.ticker === selectedTicker)] ?? 0}
-                onInterpret={() => setInterpretationRequested(true)}
-                isLoadingInterpretation={stockInterpretationLoading}
-                interpretation={stockInterpretation ? { summary: stockInterpretation.summary, dataEvidence: stockInterpretation.dataEvidence, unavailable: stockInterpretation.unavailable } : null}
-              />
-            ) : (
+            {selectedTicker ? (() => {
+              return (
+                <TrendResearchPanel
+                  ticker={selectedTicker}
+                  decision={selectedStockDecision}
+                  decisionLoading={stockDecisionsLoading}
+                  decisionError={stockDecisionsError}
+                  currentPositionPct={safeUserPcts[displayStocks.findIndex(x => x.ticker === selectedTicker)] ?? 0}
+                  onInterpret={() => setInterpretationRequested(true)}
+                  isLoadingInterpretation={stockInterpretationLoading}
+                  interpretation={stockInterpretation ? { summary: stockInterpretation.summary, dataEvidence: stockInterpretation.dataEvidence, unavailable: stockInterpretation.unavailable } : null}
+                />
+              );
+            })() : (
               <div className="text-center text-muted-foreground py-12">请先选择一只股票</div>
             )}
           </TabsContent>
