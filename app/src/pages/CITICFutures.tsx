@@ -746,24 +746,43 @@ export default function CITICFutures() {
                   <p className="text-blue-600">中信期货是股指期货市场最大的参与者之一，被视为"聪明钱"。通过跟踪其净持仓（多单-空单）变化，可以判断机构对后市的真实看法。</p>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="p-3 border rounded-lg">
-                    <div className="font-bold mb-1">四大期指含义</div>
-                    <div className="space-y-1 text-xs text-muted-foreground">
-                      <div><strong>IF</strong> = 沪深300指数期货（大盘蓝筹）</div>
-                      <div><strong>IC</strong> = 中证500指数期货（中盘成长）</div>
-                      <div><strong>IM</strong> = 中证1000指数期货（小盘成长）</div>
-                      <div><strong>IH</strong> = 上证50指数期货（超级蓝筹）</div>
-                    </div>
-                  </div>
-                  <div className="p-3 border rounded-lg">
-                    <div className="font-bold mb-1">判断标准</div>
-                    <div className="space-y-1 text-xs text-muted-foreground">
-                      <div><span className="text-red-600 font-bold">净多单 &gt; 0</span> = 看多，多头占优</div>
-                      <div><span className="text-emerald-600 font-bold">净空单 &gt; 0</span> = 看空，空头占优</div>
-                      <div><span className="text-red-600 font-bold">净多单增加</span> = 多头加仓，看涨信号加强</div>
-                      <div><span className="text-emerald-600 font-bold">净空单增加</span> = 空头加仓，看跌信号加强</div>
-                    </div>
+                <div className="p-3 border rounded-lg">
+                  <div className="font-bold mb-2">字段释义</div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50">
+                          <th className="border border-slate-200 px-2 py-1.5 text-left font-semibold text-slate-700">字段</th>
+                          <th className="border border-slate-200 px-2 py-1.5 text-left font-semibold text-slate-700">含义</th>
+                        </tr>
+                      </thead>
+                      <tbody className="text-muted-foreground">
+                        <tr>
+                          <td className="border border-slate-200 px-2 py-1.5 font-bold text-slate-700">IF</td>
+                          <td className="border border-slate-200 px-2 py-1.5">沪深300股指期货</td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-200 px-2 py-1.5 font-bold text-slate-700">IC</td>
+                          <td className="border border-slate-200 px-2 py-1.5">中证500股指期货</td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-200 px-2 py-1.5 font-bold text-slate-700">IM</td>
+                          <td className="border border-slate-200 px-2 py-1.5">中证1000股指期货</td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-200 px-2 py-1.5 font-bold text-slate-700">IH</td>
+                          <td className="border border-slate-200 px-2 py-1.5">上证50股指期货</td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-200 px-2 py-1.5 font-bold text-slate-700">合计净持仓</td>
+                          <td className="border border-slate-200 px-2 py-1.5">四个品种加总的净持仓（多单 - 空单）</td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-200 px-2 py-1.5 font-bold text-slate-700">判断</td>
+                          <td className="border border-slate-200 px-2 py-1.5">总持仓为负 = 看空，为正 = 看多</td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
                 </div>
 

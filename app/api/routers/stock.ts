@@ -1337,7 +1337,7 @@ export const stockRouter = createRouter({
     .query(async ({ input }) => {
       const lastTradeDate = await getLatestTradeDateWithData();
       const keywordKey = (input.focusKeywords || []).join(",");
-      const holdingsKey = (input.holdings || []).join(",");
+      const holdingsKey = [...(input.holdings || [])].sort().join(",");
       const cacheKey = getMarketSentimentCacheKey(lastTradeDate, input.ticker) + `:${keywordKey}:${holdingsKey}`;
       const cached = marketSentimentCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now()) {
