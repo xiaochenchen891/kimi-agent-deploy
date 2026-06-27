@@ -11,6 +11,7 @@ import iconv from "iconv-lite";
 import { getDataSourceConfig } from "./config/data-source-config";
 import { countSentiment } from "./analyzers/sentiment";
 import { callTushare } from "./tushare";
+import { getSentimentConfig } from "./config/sentiment-config";
 
 export type ForumPostSentiment = "bullish" | "bearish" | "neutral";
 
@@ -23,6 +24,7 @@ export interface ForumPost {
   sentiment: ForumPostSentiment;
   bull: number;
   bear: number;
+  isInWatchlist?: boolean;
 }
 
 export type SourceStatus = "ok" | "error";
@@ -38,6 +40,162 @@ export function judgeForumPost(title: string): { sentiment: ForumPostSentiment; 
   if (bull > bear) sentiment = "bullish";
   else if (bear > bull) sentiment = "bearish";
   return { sentiment, bull, bear };
+}
+
+// ============================================================
+// 消息有效性过滤工具
+// ============================================================
+
+/** 高可信度来源：标题不一定包含股票名，但内容本身就与个股强相关 */
+const HIGH_CREDIBILITY_SOURCES = new Set(["东财研报", "机构调研", "龙虎榜"]);
+
+/** 尝试解析帖子时间，支持 ISO、YYYY-MM-DD、YYYYMMDD、MM-DD 等常见格式 */
+export function parsePostTime(time?: string): Date | undefined {
+  if (!time) return undefined;
+  const raw = String(time).trim();
+  if (!raw) return undefined;
+
+  // ISO / 标准日期时间
+  const iso = new Date(raw);
+  if (!Number.isNaN(iso.getTime())) return iso;
+
+  // YYYYMMDD
+  if (/^\d{8}$/.test(raw)) {
+    const y = raw.slice(0, 4);
+    const m = raw.slice(4, 6);
+    const d = raw.slice(6, 8);
+    const parsed = new Date(`${y}-${m}-${d}T00:00:00`);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+
+  // YYYY-MM-DD 或 YYYY/MM/DD（可能带时间）
+  const dateMatch = raw.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (dateMatch) {
+    const [, y, m, d] = dateMatch;
+    const timeMatch = raw.match(/(\d{1,2}):(\d{2})/);
+    const timeStr = timeMatch ? `T${timeMatch[1].padStart(2, "0")}:${timeMatch[2]}:00` : "T00:00:00";
+    const parsed = new Date(`${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}${timeStr}`);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+
+  // MM-DD（补当前年）
+  const shortMatch = raw.match(/(\d{1,2})-(\d{1,2})/);
+  if (shortMatch) {
+    const year = new Date().getFullYear();
+    const parsed = new Date(`${year}-${shortMatch[1].padStart(2, "0")}-${shortMatch[2].padStart(2, "0")}T00:00:00`);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+
+  return undefined;
+}
+
+/** 只保留近 N 天内的消息 */
+export function filterByRecency(posts: ForumPost[], days?: number): ForumPost[] {
+  const cfg = getSentimentConfig().messageFilters;
+  const maxAgeDays = days ?? cfg.maxAgeDays;
+  const cutoff = new Date(Date.now() - maxAgeDays * 86400000);
+  cutoff.setHours(0, 0, 0, 0);
+  return posts.filter((p) => {
+    const t = parsePostTime(p.time);
+    if (!t) return true; // 无法解析时间的不轻易丢弃，交给前端提示
+    return t.getTime() >= cutoff.getTime();
+  });
+}
+
+/** 过滤 spam / 广告 / 低质量标题 */
+export function filterSpamPosts(posts: ForumPost[]): ForumPost[] {
+  const cfg = getSentimentConfig().messageFilters;
+  const spamPattern = new RegExp(cfg.spamKeywords.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "i");
+  return posts.filter((p) => {
+    if (!p.title || p.title.length < cfg.minTitleLength) return false;
+    return !spamPattern.test(p.title);
+  });
+}
+
+/** 过滤与指定股票明显无关的 UGC 帖子；高可信度来源跳过 */
+export function filterRelevantPosts(posts: ForumPost[], name: string, tsCode: string): ForumPost[] {
+  if (!name && !tsCode) return posts;
+  const code = tsCode ? tsCode.split(".")[0] : "";
+  const names: string[] = [];
+  if (name) names.push(name);
+  if (tsCode) names.push(tsCode);
+  if (code) names.push(code);
+  const patterns = names
+    .filter(Boolean)
+    .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .filter((n) => n.length >= 2);
+  if (patterns.length === 0) return posts;
+  const relevanceRegex = new RegExp(patterns.join("|"), "i");
+  return posts.filter((p) => {
+    if (HIGH_CREDIBILITY_SOURCES.has(p.source)) return true;
+    return relevanceRegex.test(p.title);
+  });
+}
+
+/** 归一化标题，用于去重 */
+function normalizeTitle(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^\u4e00-\u9fa5a-z0-9]/g, "")
+    .slice(0, 60);
+}
+
+/** 计算两个字符串的 Levenshtein 相似度（0~1） */
+function levenshteinSimilarity(a: string, b: string): number {
+  if (a === b) return 1;
+  if (a.length === 0 || b.length === 0) return 0;
+  const matrix: number[][] = Array(a.length + 1)
+    .fill(null)
+    .map(() => Array(b.length + 1).fill(0));
+  for (let i = 0; i <= a.length; i++) matrix[i][0] = i;
+  for (let j = 0; j <= b.length; j++) matrix[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      matrix[i][j] = Math.min(
+        matrix[i - 1][j] + 1,
+        matrix[i][j - 1] + 1,
+        matrix[i - 1][j - 1] + cost
+      );
+    }
+  }
+  const dist = matrix[a.length][b.length];
+  return 1 - dist / Math.max(a.length, b.length);
+}
+
+/** 按标题相似度去重，保留来源优先级高或时间新的条目 */
+export function deduplicatePosts(posts: ForumPost[]): ForumPost[] {
+  const cfg = getSentimentConfig().messageFilters;
+  const threshold = cfg.dedupSimilarityThreshold;
+  const result: ForumPost[] = [];
+  for (const p of posts) {
+    const norm = normalizeTitle(p.title);
+    if (!norm) continue;
+    const dupIndex = result.findIndex((r) => {
+      const rNorm = normalizeTitle(r.title);
+      if (!rNorm) return false;
+      const sim = levenshteinSimilarity(norm, rNorm);
+      return sim >= threshold;
+    });
+    if (dupIndex === -1) {
+      result.push(p);
+      continue;
+    }
+    const existing = result[dupIndex];
+    const existingPrio = SOURCE_PRIORITY[existing.source] || 0;
+    const newPrio = SOURCE_PRIORITY[p.source] || 0;
+    const existingTime = parsePostTime(existing.time)?.getTime() || 0;
+    const newTime = parsePostTime(p.time)?.getTime() || 0;
+    if (newPrio > existingPrio || (newPrio === existingPrio && newTime > existingTime)) {
+      result[dupIndex] = p;
+    }
+  }
+  return result;
+}
+
+/** 综合过滤入口：时效 + 质量 + 相关性 + 去重 */
+export function filterValidForumPosts(posts: ForumPost[], name: string, tsCode: string): ForumPost[] {
+  return deduplicatePosts(filterRelevantPosts(filterSpamPosts(filterByRecency(posts)), name, tsCode));
 }
 
 async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 8000): Promise<Response> {
@@ -471,12 +629,14 @@ export async function fetchForumPosts(name: string, tsCode: string): Promise<For
     同花顺: tonghuashun.status,
     SearXNG: searxng.status,
   };
+  // 综合过滤：时效 + 质量 + 相关性 + 去重
+  const filtered = filterValidForumPosts(merged, name, tsCode);
   // 按来源优先级 + 情绪词命中密度排序，高质量/高观点密度优先
-  merged.sort((a, b) => {
+  filtered.sort((a, b) => {
     const prioA = (SOURCE_PRIORITY[a.source] || 0) + a.bull + a.bear;
     const prioB = (SOURCE_PRIORITY[b.source] || 0) + b.bull + b.bear;
     return prioB - prioA;
   });
   // 不截断总数：各抓取器内部已限制数量，前端按来源分组展示
-  return { posts: merged, sourceStatus };
+  return { posts: filtered, sourceStatus };
 }

@@ -6,7 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Slider } from "@/components/ui/slider";
 import { Link } from "react-router-dom";
-import { TrendingUp, ArrowUp, ArrowDown, AlertTriangle, BarChart3, LayoutGrid, Wallet, Save, CalendarDays, Activity, Zap, Share2, Radio, LogOut, User, Trash2, Info, ChevronDown, MessageCircle } from "lucide-react";
+import { TrendingUp, ArrowUp, ArrowDown, AlertTriangle, BarChart3, LayoutGrid, Wallet, Save, CalendarDays, Activity, Zap, Share2, Radio, LogOut, User, Trash2, Info, ChevronDown, MessageCircle, Star } from "lucide-react";
 import { trpc } from "@/providers/trpc";
 import { useAuth } from "@/hooks/useAuth";
 import { useDebounce } from "@/hooks/useDebounce";
@@ -33,6 +33,7 @@ import { getTechnicalThresholds, getSectorTechnicalThresholds } from "@/lib/conf
 import type { InvestmentStyle } from "@/lib/config/decision-config";
 import { checkDataQuality } from "@/lib/data-quality";
 import { DEFAULT_UI_RISK_CONFIG } from "@/lib/config/ui-risk-config";
+import { getUserItem, setUserItem, removeUserItem, clearLegacyStorage } from "@/lib/user-storage";
 
 // ═══════════════════════════════════════════════════════════
 //  Types & Data
@@ -64,6 +65,53 @@ function DimBar({ label, value, max }: { label: string; value: number; max: numb
 function RetBadge({ v }: { v: number }) {
   const c = v > 0 ? "text-red-500" : v < 0 ? "text-emerald-500" : "text-gray-500";
   return <span className={`font-bold ${c}`}>{v > 0 ? "+" : ""}{v.toFixed(1)}%</span>;
+}
+
+function WatchlistNewsPanel({ data }: { data?: { posts: Array<{ source: string; title: string; url?: string; time?: string; sentiment?: string; ticker?: string; name?: string }>; total: number } }) {
+  if (!data || data.posts.length === 0) return null;
+  const sentimentBadge = (sentiment?: string) => {
+    const color = sentiment === "bullish" ? "bg-red-50 text-red-600 border-red-200" : sentiment === "bearish" ? "bg-emerald-50 text-emerald-600 border-emerald-200" : "bg-slate-50 text-slate-600 border-slate-200";
+    const label = sentiment === "bullish" ? "利好" : sentiment === "bearish" ? "利空" : "中性";
+    return <Badge className={`text-[10px] shrink-0 font-normal ${color}`}>{label}</Badge>;
+  };
+  return (
+    <Card className="rounded-2xl border-amber-100 shadow-sm bg-gradient-to-br from-amber-50/50 to-white">
+      <CardHeader className="pb-2 pt-4 px-5">
+        <CardTitle className="text-sm flex items-center gap-2">
+          <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
+          <span className="text-amber-800 font-semibold">自选股消息聚合</span>
+          <Badge variant="outline" className="text-xs text-amber-700 border-amber-200 bg-white">近 7 天 · 共 {data.total} 条</Badge>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="p-5 pt-0">
+        <div className="max-h-64 overflow-y-auto pr-1 space-y-2">
+          {data.posts.slice(0, 10).map((p, i) => {
+            const borderColor = p.sentiment === "bullish" ? "border-l-red-400" : p.sentiment === "bearish" ? "border-l-emerald-400" : "border-l-slate-300";
+            return (
+              <div key={i} className={`flex items-start gap-2 text-xs p-2.5 bg-white rounded-lg border border-slate-100 border-l-4 ${borderColor} shadow-sm`}>
+                {p.url ? (
+                  <a href={p.url} target="_blank" rel="noreferrer" className="flex-1 hover:text-blue-600 hover:underline line-clamp-2 text-slate-700">
+                    <span className="font-medium text-amber-700">[{p.source}]</span> {p.title}
+                    {p.name && <span className="ml-1 text-slate-400">({p.name})</span>}
+                  </a>
+                ) : (
+                  <span className="flex-1 line-clamp-2 text-slate-700">
+                    <span className="font-medium text-amber-700">[{p.source}]</span> {p.title}
+                    {p.name && <span className="ml-1 text-slate-400">({p.name})</span>}
+                  </span>
+                )}
+                {p.time && <span className="text-[10px] text-slate-400 shrink-0 hidden sm:inline">{p.time.slice(0, 10)}</span>}
+                {sentimentBadge(p.sentiment)}
+              </div>
+            );
+          })}
+          {data.posts.length > 10 && (
+            <div className="text-[10px] text-slate-400 pl-1">还有 {data.posts.length - 10} 条自选股消息...</div>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
 }
 
 function inferInvestmentStyle(sector?: string): InvestmentStyle {
@@ -124,7 +172,6 @@ interface DecisionInputContext {
   selectedTicker: string;
   priceHistory: Record<string, number[]>;
   volumeHistory: Record<string, number[]>;
-  realtimeData?: Record<string, { price: number }>;
   marketSentiment?: any;
   newsSentiment?: { announcements: any[]; majorNews: any[]; hotNews: any[]; topicNews?: any[]; forumPosts?: any[] };
   fundamentalData?: { analysis?: { score: number; growthScore: number; qualityScore: number; valueScore: number; evidence: string[] } };
@@ -143,8 +190,8 @@ function buildSingleDecisionInput(
   const rawVols = ctx.volumeHistory[stock.ticker] || [];
   if (rawPrices.length < 30 || rawVols.length < 30) return null;
 
-  const rt = ctx.realtimeData?.[stock.ticker];
-  const currentClose = rt && rt.price > 0 ? rt.price : stock.close;
+  // 投资决策统一使用历史日线收盘价（来自 stableDisplayStocks），避免实时行情轮询导致决策依据不稳定
+  const currentClose = stock.close;
 
   const marketContext = ctx.marketSentiment
     ? {
@@ -257,6 +304,7 @@ export default function Home() {
 
   // === Auth ===
   const { user, logout, isAuthenticated } = useAuth();
+  const userId = user?.id?.toString();
   const utils = trpc.useUtils();
 
   // === tRPC: User's stocks from DB ===
@@ -270,12 +318,29 @@ export default function Home() {
   const removeStockMutation = trpc.userStocks.remove.useMutation({
     onSuccess: () => utils.userStocks.list.invalidate(),
   });
+  const updateStockDataMutation = trpc.userStocks.updateData.useMutation({
+    onSuccess: () => utils.userStocks.list.invalidate(),
+  });
 
   // Save stocks to DB when they change (debounced)
   // Save stocks to DB (used after adding/removing stocks)
   const syncStockToDb = useCallback((ticker: string, name: string, sector: string) => {
     if (!isAuthenticated) return;
     addStockMutation.mutate({ ticker, name, sector });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated]);
+
+  // 批量把仓位百分比持久化到 DB
+  const savePositionPctsToDb = useCallback((pcts: number[], stocks: Stock[]) => {
+    if (!isAuthenticated) return;
+    stocks.forEach((s, i) => {
+      const pct = clampUserPct(pcts[i] ?? 0);
+      updateStockDataMutation.mutate({
+        ticker: s.ticker,
+        stockData: JSON.stringify(s),
+        positionPct: pct,
+      });
+    });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated]);
 
@@ -292,23 +357,24 @@ export default function Home() {
   // This fixes cached old dates from previous versions
   (() => {
     try {
-      const cached = localStorage.getItem("current_date");
+      const cached = getUserItem(userId, "current_date");
       if (cached) {
         const cachedDate = new Date(cached);
         const today = getRealToday();
         const diffDays = (today.getTime() - cachedDate.getTime()) / 86400000;
         if (diffDays > 2) {
           // Date is more than 2 days old — force clear
-          localStorage.removeItem("current_date");
-          localStorage.removeItem("price_history");
-          localStorage.removeItem("volume_history");
-          localStorage.removeItem("stock_data");
+          removeUserItem(userId, "current_date");
+          removeUserItem(userId, "price_history");
+          removeUserItem(userId, "volume_history");
+          removeUserItem(userId, "stock_data");
         }
       }
     } catch { /* */ }
   })();
 
   const [currentDate, setCurrentDate] = useState(() => {
+    if (!userId) return getRealToday();
     try {
       const url = new URL(window.location.href);
       const urlData = url.searchParams.get("data");
@@ -332,7 +398,7 @@ export default function Home() {
         }
       }
       // Fallback to localStorage (already validated above)
-      const d = localStorage.getItem("current_date");
+      const d = getUserItem(userId, "current_date");
       if (d) {
         const lsDate = new Date(d);
         const today = getRealToday();
@@ -346,8 +412,9 @@ export default function Home() {
 
   // 焦点概念关键词（用户可编辑）
   const [focusKeywords, setFocusKeywords] = useState<string[]>(() => {
+    if (!userId) return DEFAULT_FOCUS_KEYWORDS;
     try {
-      const s = localStorage.getItem("focus_keywords");
+      const s = getUserItem(userId, "focus_keywords");
       if (s) {
         const parsed = JSON.parse(s) as string[];
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -357,7 +424,7 @@ export default function Home() {
   });
   const [kwInput, setKwInput] = useState(focusKeywords.join(","));
   useEffect(() => {
-    localStorage.setItem("focus_keywords", JSON.stringify(focusKeywords));
+    setUserItem(userId, "focus_keywords", JSON.stringify(focusKeywords));
     setKwInput(focusKeywords.join(","));
   }, [focusKeywords]);
   const commitKeywords = useCallback(() => {
@@ -367,8 +434,9 @@ export default function Home() {
 
   // === Price history: 不再使用硬编码假数据，首次用空对象，由后端真实日线填充 ===
   const [priceHistory, setPriceHistory] = useState<Record<string, number[]>>(() => {
+    if (!userId) return {};
     try {
-      const s = localStorage.getItem("price_history");
+      const s = getUserItem(userId, "price_history");
       if (s) {
         const parsed = JSON.parse(s) as Record<string, number[]>;
         const normalized: Record<string, number[]> = {};
@@ -381,8 +449,9 @@ export default function Home() {
     return {};
   });
   const [volumeHistory, setVolumeHistory] = useState<Record<string, number[]>>(() => {
+    if (!userId) return {};
     try {
-      const s = localStorage.getItem("volume_history");
+      const s = getUserItem(userId, "volume_history");
       if (s) {
         const parsed = JSON.parse(s) as Record<string, number[]>;
         const normalized: Record<string, number[]> = {};
@@ -395,8 +464,9 @@ export default function Home() {
     return {};
   });
   const [highHistory, setHighHistory] = useState<Record<string, number[]>>(() => {
+    if (!userId) return {};
     try {
-      const s = localStorage.getItem("high_history");
+      const s = getUserItem(userId, "high_history");
       if (s) {
         const parsed = JSON.parse(s) as Record<string, number[]>;
         const normalized: Record<string, number[]> = {};
@@ -409,8 +479,9 @@ export default function Home() {
     return {};
   });
   const [lowHistory, setLowHistory] = useState<Record<string, number[]>>(() => {
+    if (!userId) return {};
     try {
-      const s = localStorage.getItem("low_history");
+      const s = getUserItem(userId, "low_history");
       if (s) {
         const parsed = JSON.parse(s) as Record<string, number[]>;
         const normalized: Record<string, number[]> = {};
@@ -423,8 +494,9 @@ export default function Home() {
     return {};
   });
   const [dateHistory, setDateHistory] = useState<Record<string, string[]>>(() => {
+    if (!userId) return {};
     try {
-      const s = localStorage.getItem("date_history");
+      const s = getUserItem(userId, "date_history");
       if (s) {
         const parsed = JSON.parse(s) as Record<string, string[]>;
         const normalized: Record<string, string[]> = {};
@@ -438,8 +510,9 @@ export default function Home() {
   });
   // Merge saved stockData with defaults (ensure all 4 stocks exist)
   const [stockData, setStockData] = useState<Stock[]>(() => {
+    if (!userId) return STOCKS.map(s => createPlaceholderStock(s));
     try {
-      const s = localStorage.getItem("stock_data");
+      const s = getUserItem(userId, "stock_data");
       if (s) {
         const saved = JSON.parse(s) as Stock[];
         // Normalize tickers to handle legacy entries without .SZ/.SH/.BJ
@@ -483,44 +556,37 @@ export default function Home() {
     { enabled: stockData.length > 0, refetchInterval: 30 * 1000 }
   );
 
-  // Sync DB stocks on first load: if user has saved stocks in DB, ensure they exist in local state
+  // Sync DB stocks: use DB as the source of truth for logged-in users.
+  // This prevents user A's local-only stocks from leaking to user B on the same device.
+  const dbStocksLoadedRef = useRef(false);
   useEffect(() => {
-    if (dbStocks && dbStocks.length > 0) {
-      setStockData(prev => {
-        // Normalize DB tickers (handle legacy entries without .SZ/.SH/.BJ)
-        const normalizedDbStocks = dbStocks.map(s => ({ ...s, ticker: normalizeTicker(s.ticker) }));
+    if (!dbStocks) return;
+    dbStocksLoadedRef.current = true;
+    const normalizedDbStocks = dbStocks.map(s => ({ ...s, ticker: normalizeTicker(s.ticker) }));
 
-        // Keep existing local stocks that are also in DB, creating placeholders for any missing
-        const existingByTicker = new Map(prev.map(s => [s.ticker, s]));
-        const merged: Stock[] = [];
-        let addedCount = 0;
-        for (const dbStock of normalizedDbStocks) {
-          const local = existingByTicker.get(dbStock.ticker);
-          if (local) {
-            merged.push(local);
-          } else {
-            merged.push(createPlaceholderStock({
-              name: dbStock.name,
-              ticker: dbStock.ticker,
-              sector: dbStock.sector || "自定义",
-            }));
-            addedCount++;
-          }
+    setStockData(prev => {
+      const existingByTicker = new Map(prev.map(s => [s.ticker, s]));
+      return normalizedDbStocks.map(dbStock =>
+        existingByTicker.get(dbStock.ticker) ?? createPlaceholderStock({
+          name: dbStock.name,
+          ticker: dbStock.ticker,
+          sector: dbStock.sector || "自定义",
+        })
+      );
+    });
+
+    setUserPcts(current => {
+      if (!Array.isArray(current)) return Array(normalizedDbStocks.length).fill(0);
+      const prevByTicker = new Map(stockData.map((s, i) => [s.ticker, current[i]]));
+      return normalizedDbStocks.map(dbStock => {
+        // 优先使用数据库里保存的仓位；若没有则回退到当前 state / localStorage
+        if (typeof dbStock.positionPct === "number") {
+          return clampUserPct(dbStock.positionPct);
         }
-
-        // 同步仓位数组：为 DB 新增的股票补 0
-        if (addedCount > 0) {
-          setUserPcts(current => {
-            if (!Array.isArray(current)) return Array(merged.length).fill(0);
-            const next = [...current];
-            while (next.length < merged.length) next.push(0);
-            return next.slice(0, merged.length);
-          });
-        }
-
-        return merged;
+        const pct = prevByTicker.get(dbStock.ticker);
+        return pct !== undefined ? clampUserPct(pct) : 0;
       });
-    }
+    });
   }, [dbStocks]);
 
   // 自动补全股票行业/板块信息，避免 sector 硬编码为“自定义”
@@ -600,8 +666,9 @@ export default function Home() {
 
   // Selected stock for detail panel
   const [selectedTicker, setSelectedTicker] = useState<string | null>(() => {
+    if (!userId) return null;
     try {
-      return localStorage.getItem("selected_ticker");
+      return getUserItem(userId, "selected_ticker");
     } catch {
       return null;
     }
@@ -610,9 +677,9 @@ export default function Home() {
   useEffect(() => {
     try {
       if (selectedTicker) {
-        localStorage.setItem("selected_ticker", selectedTicker);
+        setUserItem(userId, "selected_ticker", selectedTicker);
       } else {
-        localStorage.removeItem("selected_ticker");
+        removeUserItem(userId, "selected_ticker");
       }
     } catch {
       /* ignore */
@@ -632,7 +699,7 @@ export default function Home() {
     setStockData([...stockData, newStock]);
     setUserPcts(newPcts);
     // 立即持久化，避免刷新后 localStorage 用默认平均分配覆盖新股的 0%
-    try { localStorage.setItem("position_pcts", JSON.stringify(newPcts)); } catch { /* ignore */ }
+    try { setUserItem(userId, "position_pcts", JSON.stringify(newPcts)); } catch { /* ignore */ }
     // 新添加的股票不生成模拟价格，等待 getDailyHistory 用真实日线填充后 recalcFromHistory 会自动计算
     setNewTicker(""); setNewName(""); setShowAddStock(false);
     // Sync to DB
@@ -640,12 +707,12 @@ export default function Home() {
   };
 
   // Persist price history
-  useEffect(() => { try { localStorage.setItem("price_history", JSON.stringify(priceHistory)); } catch { /* */ } }, [priceHistory]);
-  useEffect(() => { try { localStorage.setItem("volume_history", JSON.stringify(volumeHistory)); } catch { /* */ } }, [volumeHistory]);
-  useEffect(() => { try { localStorage.setItem("high_history", JSON.stringify(highHistory)); } catch { /* */ } }, [highHistory]);
-  useEffect(() => { try { localStorage.setItem("low_history", JSON.stringify(lowHistory)); } catch { /* */ } }, [lowHistory]);
-  useEffect(() => { try { localStorage.setItem("date_history", JSON.stringify(dateHistory)); } catch { /* */ } }, [dateHistory]);
-  useEffect(() => { try { localStorage.setItem("stock_data", JSON.stringify(stockData)); } catch { /* */ } }, [stockData]);
+  useEffect(() => { try { setUserItem(userId, "price_history", JSON.stringify(priceHistory)); } catch { /* */ } }, [priceHistory]);
+  useEffect(() => { try { setUserItem(userId, "volume_history", JSON.stringify(volumeHistory)); } catch { /* */ } }, [volumeHistory]);
+  useEffect(() => { try { setUserItem(userId, "high_history", JSON.stringify(highHistory)); } catch { /* */ } }, [highHistory]);
+  useEffect(() => { try { setUserItem(userId, "low_history", JSON.stringify(lowHistory)); } catch { /* */ } }, [lowHistory]);
+  useEffect(() => { try { setUserItem(userId, "date_history", JSON.stringify(dateHistory)); } catch { /* */ } }, [dateHistory]);
+  useEffect(() => { try { setUserItem(userId, "stock_data", JSON.stringify(stockData)); } catch { /* */ } }, [stockData]);
 
   // Update document title with current date for sharing
   useEffect(() => {
@@ -657,10 +724,11 @@ export default function Home() {
 
   // === Position storage ===
   const [userPcts, setUserPcts] = useState<number[]>(() => {
+    if (!userId) return stockData.map(() => Math.floor(100 / stockData.length));
     const n = stockData.length;
     const defaultPcts = stockData.map(() => Math.floor(100 / n));
     try {
-      const s = localStorage.getItem("position_pcts");
+      const s = getUserItem(userId, "position_pcts");
       if (s) {
         const parsed = JSON.parse(s);
         // If saved length doesn't match current stock count, pad with defaults
@@ -678,6 +746,57 @@ export default function Home() {
     } catch { /* */ }
     return defaultPcts;
   });
+
+  // 用户身份确定后，从用户专属命名空间加载本地数据，覆盖首次渲染时可能使用的匿名默认值。
+  const lastLoadedUserId = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!userId || lastLoadedUserId.current === userId) return;
+    lastLoadedUserId.current = userId;
+    clearLegacyStorage();
+    try {
+      const sd = getUserItem(userId, "stock_data");
+      if (sd) {
+        const saved = JSON.parse(sd) as Stock[];
+        if (Array.isArray(saved)) {
+          const normalizedSaved = saved.map((sv: Stock) => ({ ...sv, ticker: normalizeTicker(sv.ticker) }));
+          const merged = [...STOCKS];
+          normalizedSaved.forEach((sv: Stock) => {
+            const idx = merged.findIndex(d => d.ticker === sv.ticker);
+            if (idx >= 0) merged[idx] = sv;
+          });
+          setStockData(merged);
+        }
+      }
+      const ph = getUserItem(userId, "price_history");
+      if (ph) setPriceHistory(JSON.parse(ph));
+      const vh = getUserItem(userId, "volume_history");
+      if (vh) setVolumeHistory(JSON.parse(vh));
+      const hh = getUserItem(userId, "high_history");
+      if (hh) setHighHistory(JSON.parse(hh));
+      const lh = getUserItem(userId, "low_history");
+      if (lh) setLowHistory(JSON.parse(lh));
+      const dh = getUserItem(userId, "date_history");
+      if (dh) setDateHistory(JSON.parse(dh));
+      const sp = getUserItem(userId, "position_pcts");
+      if (sp) {
+        const parsed = JSON.parse(sp);
+        if (Array.isArray(parsed)) setUserPcts(parsed.map(clampUserPct));
+      }
+      const kw = getUserItem(userId, "focus_keywords");
+      if (kw) {
+        const parsed = JSON.parse(kw);
+        if (Array.isArray(parsed) && parsed.length > 0) setFocusKeywords(parsed);
+      }
+      const st = getUserItem(userId, "selected_ticker");
+      if (st) setSelectedTicker(st);
+      const cd = getUserItem(userId, "current_date");
+      if (cd) {
+        const d = new Date(cd);
+        if (!isStaleDate(d)) setCurrentDate(d);
+      }
+    } catch { /* ignore */ }
+  }, [userId]);
+
   // 任何来源（localStorage / URL / DB）的仓位都可能包含越界/NaN/长度不匹配，统一兜底
   const safeUserPcts = useMemo(() => {
     const clamped = (userPcts || []).map(clampUserPct);
@@ -735,6 +854,13 @@ export default function Home() {
       setUserPcts(data.up.map(clampUserPct));
       setSaved(true);
     }
+    // 分享数据加载成功后清理 URL，避免同设备切换用户时残留他人数据
+    try {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("data");
+      cleanUrl.searchParams.delete("pcts");
+      window.history.replaceState({}, "", cleanUrl.toString());
+    } catch { /* */ }
     return true;
   }
 
@@ -768,7 +894,7 @@ export default function Home() {
         return; // URL data loaded, skip localStorage
       }
       // 2. Fallback to localStorage
-      const stored = localStorage.getItem("position_pcts");
+      const stored = getUserItem(userId, "position_pcts");
       if (stored) {
         const arr = JSON.parse(stored);
         if (Array.isArray(arr) && arr.every((n: unknown) => typeof n === "number" && !Number.isNaN(n))) {
@@ -810,6 +936,21 @@ export default function Home() {
       return stockData.map((s, i) => map.get(s.ticker) ?? current[i] ?? 0);
     });
   }, [stockData]);
+
+  // 拖动仓位后 1 秒自动持久化到 DB（用户也可点“保存仓位”立即保存）
+  const debouncedUserPcts = useDebounce(userPcts, 1000);
+  const prevSavedPctsRef = useRef<number[]>([]);
+  useEffect(() => {
+    if (!isAuthenticated || stockData.length === 0) return;
+    // 等自选股从 DB 同步完成后再自动保存，避免用 localStorage 的默认值覆盖 DB
+    if (!dbStocksLoadedRef.current) return;
+    const normalized = debouncedUserPcts.map(clampUserPct);
+    if (JSON.stringify(normalized) === JSON.stringify(prevSavedPctsRef.current)) return;
+    prevSavedPctsRef.current = normalized;
+    savePositionPctsToDb(normalized, stockData);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedUserPcts, stockData, isAuthenticated]);
+
   const rawAllocs = stockData.map((s, i) => calcAlloc(s, safeUserPcts[i]));
   const aiPcts = normalizeAllocs(rawAllocs, { maxPcts: stockData.map((s) => calcAllocMax(s)) });
   const diffs = safeUserPcts.map((u: number, i: number) => aiPcts[i] - u);
@@ -895,9 +1036,16 @@ export default function Home() {
     });
   }, [stableSelectedStock, selectedTicker, priceHistory]);
 
+  const watchlistTickers = useMemo(() => dbStocks?.map((s) => s.ticker) || [], [dbStocks]);
+
   const { data: newsSentiment, refetch: refetchNewsSentiment } = trpc.stock.getNewsSentiment.useQuery(
-    { ticker: selectedTicker ?? "", name: stableSelectedStock?.name },
+    { ticker: selectedTicker ?? "", name: stableSelectedStock?.name, watchlist: watchlistTickers },
     { enabled: !!selectedTicker, staleTime: 5 * 60 * 1000, refetchInterval: 60 * 1000 }
+  );
+
+  const { data: watchlistNews } = trpc.stock.getWatchlistNewsSentiment.useQuery(
+    { tickers: watchlistTickers },
+    { enabled: isAuthenticated && watchlistTickers.length > 0, staleTime: 5 * 60 * 1000, refetchInterval: 60 * 1000 }
   );
 
   const { data: fundamentalData, refetch: refetchFundamental } = trpc.fundamental.getFundamental.useQuery(
@@ -983,7 +1131,7 @@ export default function Home() {
     const today = getRealToday();
     const todayStr = formatDate(today);
     setCurrentDate(today);
-    localStorage.setItem("current_date", todayStr);
+    setUserItem(userId, "current_date", todayStr);
 
     // 同步刷新技术面/消息面/基本面数据，保证投资决策基于最新信息
     await Promise.allSettled([
@@ -1018,25 +1166,6 @@ export default function Home() {
     }
   };
 
-  // Auto-sync state changes to URL (skip first run = initial load)
-  const skipFirst = useRef(true);
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (skipFirst.current) { skipFirst.current = false; return; }
-    // Debounced URL sync
-    const timer = setTimeout(() => {
-      try {
-        const url = new URL(window.location.href);
-        const data = exportAllData();
-        url.searchParams.set("data", data);
-        url.searchParams.delete("pcts");
-        window.history.replaceState({}, "", url.toString());
-      } catch { /* ignore */ }
-    }, 300);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentDate, stockData, priceHistory, volumeHistory, safeUserPcts]);
-
   // Auto-fetch realtime when switching to detail tab
   useEffect(() => {
     if (activeTab === "detail" && Object.keys(realtimeData).length === 0) {
@@ -1046,7 +1175,7 @@ export default function Home() {
   }, [activeTab]);
 
   // Persist all state changes
-  useEffect(() => { try { localStorage.setItem("current_date", formatDate(currentDate)); } catch { /* */ } }, [currentDate]);
+  useEffect(() => { try { setUserItem(userId, "current_date", formatDate(currentDate)); } catch { /* */ } }, [currentDate]);
 
 
 
@@ -1104,6 +1233,10 @@ export default function Home() {
           <p className="text-xs text-muted-foreground">
             <CalendarDays className="w-3 h-3 inline mr-1"/>
             今日: {formatDate(currentDate)}（{getDayOfWeek(currentDate)}）| 实时行情 → 支撑位/压力位 → 仓位建议
+          </p>
+          <p className="text-[11px] text-slate-400 mt-1.5">
+            <Info className="w-3 h-3 inline mr-1" />
+            分析结果由 AI 生成，仅供参考，请结合自身情况决策。
           </p>
         </div>
       </header>
@@ -1353,11 +1486,11 @@ export default function Home() {
 
         {/* Tabs */}
         <Tabs defaultValue="detail" value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="grid w-full grid-cols-4">
-            <TabsTrigger value="position"><Wallet className="w-4 h-4 mr-1"/> 仓位调整</TabsTrigger>
-            <TabsTrigger value="detail"><Activity className="w-4 h-4 mr-1"/> 详细分析</TabsTrigger>
-            <TabsTrigger value="trend"><TrendingUp className="w-4 h-4 mr-1"/> 趋势研究</TabsTrigger>
-            <TabsTrigger value="charts"><TrendingUp className="w-4 h-4 mr-1"/> 走势图表</TabsTrigger>
+          <TabsList className="inline-flex bg-slate-100/80 rounded-full p-1 h-auto gap-1 mx-auto w-full md:w-auto md:mx-0 border border-slate-200/60">
+            <TabsTrigger value="position" className="rounded-full px-4 py-2 text-sm data-[state=active]:bg-slate-900 data-[state=active]:text-white data-[state=active]:shadow-sm data-[state=inactive]:text-slate-500 data-[state=inactive]:hover:text-slate-700 data-[state=inactive]:hover:bg-slate-200/50 transition-all"><Wallet className="w-4 h-4 mr-1.5"/> 仓位调整</TabsTrigger>
+            <TabsTrigger value="detail" className="rounded-full px-4 py-2 text-sm data-[state=active]:bg-slate-900 data-[state=active]:text-white data-[state=active]:shadow-sm data-[state=inactive]:text-slate-500 data-[state=inactive]:hover:text-slate-700 data-[state=inactive]:hover:bg-slate-200/50 transition-all"><Activity className="w-4 h-4 mr-1.5"/> 详细分析</TabsTrigger>
+            <TabsTrigger value="trend" className="rounded-full px-4 py-2 text-sm data-[state=active]:bg-slate-900 data-[state=active]:text-white data-[state=active]:shadow-sm data-[state=inactive]:text-slate-500 data-[state=inactive]:hover:text-slate-700 data-[state=inactive]:hover:bg-slate-200/50 transition-all"><TrendingUp className="w-4 h-4 mr-1.5"/> 趋势研究</TabsTrigger>
+            <TabsTrigger value="charts" className="rounded-full px-4 py-2 text-sm data-[state=active]:bg-slate-900 data-[state=active]:text-white data-[state=active]:shadow-sm data-[state=inactive]:text-slate-500 data-[state=inactive]:hover:text-slate-700 data-[state=inactive]:hover:bg-slate-200/50 transition-all"><BarChart3 className="w-4 h-4 mr-1.5"/> 走势图表</TabsTrigger>
           </TabsList>
 
           
@@ -1367,8 +1500,9 @@ export default function Home() {
             <div className="flex gap-3 justify-center flex-wrap">
               <button 
                 onClick={async () => {
-                  // Save to localStorage + sync full data to URL for sharing
-                  localStorage.setItem("position_pcts", JSON.stringify(userPcts));
+                  // Save to localStorage + DB + sync full data to URL for sharing
+                  setUserItem(userId, "position_pcts", JSON.stringify(userPcts));
+                  savePositionPctsToDb(userPcts, stockData);
                   const shareUrl = await generateShareUrl();
                   if (shareUrl) {
                     window.history.replaceState({}, "", shareUrl);
@@ -1376,7 +1510,7 @@ export default function Home() {
                   }
                   setSaved(true);
                 }}
-                className="px-4 py-2 bg-blue-500 hover:bg-blue-600 text-white rounded-lg text-sm font-bold transition flex items-center gap-2"
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-full text-sm font-semibold transition-all flex items-center gap-2 shadow-sm hover:shadow-md active:scale-95"
               >
                 <Save className="w-4 h-4"/> 保存仓位
               </button>
@@ -1384,14 +1518,15 @@ export default function Home() {
                 onClick={() => { 
                   const defaults = stockData.map(() => Math.floor(100 / stockData.length));
                   setUserPcts(defaults); 
-                  localStorage.setItem("position_pcts", JSON.stringify(defaults));
+                  setUserItem(userId, "position_pcts", JSON.stringify(defaults));
+                  savePositionPctsToDb(defaults, stockData);
                   setTimeout(async () => {
                     const url = await generateShareUrl();
                     if (url) window.history.replaceState({}, "", url);
                   }, 0);
                   setSaved(true);
                 }}
-                className="px-4 py-2 bg-gray-500 hover:bg-gray-600 text-white rounded-lg text-sm font-bold transition"
+                className="px-5 py-2.5 bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-full text-sm font-semibold transition-all active:scale-95"
               >
                 恢复默认
               </button>
@@ -1445,11 +1580,13 @@ export default function Home() {
                           </div>
                         </div>
                       </div>
-                      <Slider value={[userPcts[i]]} onValueChange={(v) => handleSlider(i, v)} min={0} max={100} step={1} className="mb-1" />
-                      <div className="flex justify-between text-xs text-muted-foreground mb-2"><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div>
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2"><span className="text-xs w-10">你的</span><div className="flex-1 h-4 bg-muted rounded-full overflow-hidden"><div className="h-full bg-gray-400 rounded-full" style={{ width: `${userPcts[i]}%` }} /></div></div>
-                        <div className="flex items-center gap-2"><span className="text-xs w-10 text-red-600 font-bold">AI</span><div className="flex-1 h-4 bg-muted rounded-full overflow-hidden"><div className={`h-full rounded-full ${dir === "up" ? "bg-red-500" : dir === "down" ? "bg-emerald-400" : "bg-blue-400"}`} style={{ width: `${aiPcts[i]}%` }} /></div></div>
+                      <div className="relative pt-2 pb-1">
+                        <Slider value={[userPcts[i]]} onValueChange={(v) => handleSlider(i, v)} min={0} max={100} step={1} className="[&_[role=slider]]:border-blue-500 [&_[role=slider]]:bg-white [&_[role=slider]]:shadow-md [&_.bg-primary]:bg-gradient-to-r [&_.bg-primary]:from-blue-400 [&_.bg-primary]:to-blue-600" />
+                      </div>
+                      <div className="flex justify-between text-[11px] text-slate-400 mb-3"><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div>
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2"><span className="text-xs w-10 text-slate-500 font-medium">你的</span><div className="flex-1 h-2.5 bg-slate-100 rounded-full overflow-hidden"><div className="h-full bg-slate-500 rounded-full" style={{ width: `${userPcts[i]}%` }} /></div></div>
+                        <div className="flex items-center gap-2"><span className="text-xs w-10 text-blue-600 font-bold">AI</span><div className="flex-1 h-2.5 bg-slate-100 rounded-full overflow-hidden"><div className={`h-full rounded-full ${dir === "up" ? "bg-gradient-to-r from-red-400 to-red-500" : dir === "down" ? "bg-gradient-to-r from-emerald-400 to-emerald-500" : "bg-gradient-to-r from-blue-400 to-blue-500"}`} style={{ width: `${aiPcts[i]}%` }} /></div></div>
                       </div>
                       <div className="text-xs text-muted-foreground mt-1">{d > 0 ? `建议加${d}%，${s.signals.join("、")}` : d < 0 ? `建议减${Math.abs(d)}%，${s.signals.join("、")}` : "建议维持"}</div>
                     </div>
@@ -1460,12 +1597,12 @@ export default function Home() {
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {diffs.filter((d: number) => d > 0).length > 0 && (
-                <Card className="border-red-300"><CardHeader className="bg-red-50 pb-2"><CardTitle className="text-sm"><ArrowUp className="w-4 h-4 inline"/> 加重</CardTitle></CardHeader><CardContent className="p-3">{stockData.map((s, idx) => diffs[idx] > 0 ? <div key={s.ticker} className="flex justify-between py-1 text-sm"><span className="font-bold">{s.name}</span><span className="text-red-600">+{diffs[idx]}%</span></div> : null)}</CardContent></Card>
+                <Card className="rounded-2xl border-red-200 shadow-sm"><CardHeader className="bg-red-50/60 pb-2 pt-3 rounded-t-2xl"><CardTitle className="text-sm flex items-center gap-1.5 text-red-700"><ArrowUp className="w-4 h-4"/> 加重</CardTitle></CardHeader><CardContent className="p-3">{stockData.map((s, idx) => diffs[idx] > 0 ? <div key={s.ticker} className="flex justify-between py-1.5 text-sm border-b border-slate-50 last:border-0"><span className="font-medium text-slate-700">{s.name}</span><span className="text-red-500 font-semibold">+{diffs[idx]}%</span></div> : null)}</CardContent></Card>
               )}
               {diffs.filter((d: number) => d < 0).length > 0 && (
-                <Card className="border-orange-300"><CardHeader className="bg-orange-50 pb-2"><CardTitle className="text-sm"><ArrowDown className="w-4 h-4 inline"/> 降低</CardTitle></CardHeader><CardContent className="p-3">{stockData.map((s, idx) => diffs[idx] < 0 ? <div key={s.ticker} className="flex justify-between py-1 text-sm"><span className="font-bold">{s.name}</span><span className="text-orange-600">{diffs[idx]}%</span></div> : null)}</CardContent></Card>
+                <Card className="rounded-2xl border-orange-200 shadow-sm"><CardHeader className="bg-orange-50/60 pb-2 pt-3 rounded-t-2xl"><CardTitle className="text-sm flex items-center gap-1.5 text-orange-700"><ArrowDown className="w-4 h-4"/> 降低</CardTitle></CardHeader><CardContent className="p-3">{stockData.map((s, idx) => diffs[idx] < 0 ? <div key={s.ticker} className="flex justify-between py-1.5 text-sm border-b border-slate-50 last:border-0"><span className="font-medium text-slate-700">{s.name}</span><span className="text-orange-500 font-semibold">{diffs[idx]}%</span></div> : null)}</CardContent></Card>
               )}
-              <Card className="border-red-200"><CardContent className="p-3"><div className="font-bold text-red-700 text-sm mb-1">纪律</div><ul className="text-xs text-red-600 space-y-1"><li>加重分2-3次</li><li>降低先减1/3</li><li>总仓位{totalUser}% {totalUser > 100 ? "超仓！" : totalUser < 100 ? `余${100-totalUser}%` : "满仓"}</li></ul></CardContent></Card>
+              <Card className="rounded-2xl border-amber-200 shadow-sm"><CardContent className="p-4"><div className="font-bold text-amber-700 text-sm mb-2 flex items-center gap-1.5"><Info className="w-4 h-4"/> 纪律</div><ul className="text-xs text-amber-700/80 space-y-1.5"><li>• 加重分 2-3 次</li><li>• 降低先减 1/3</li><li>• 总仓位 {totalUser}% {totalUser > 100 ? "超仓！" : totalUser < 100 ? `余 ${100-totalUser}%` : "满仓"}</li></ul></CardContent></Card>
             </div>
           </TabsContent>
 
@@ -1473,6 +1610,9 @@ export default function Home() {
           <TabsContent value="detail" className="space-y-4 mt-6">
             {/* Market Sentiment Metrics */}
             <MarketSentimentPanel marketSentiment={marketSentiment} />
+
+            {/* 自选股消息聚合 */}
+            <WatchlistNewsPanel data={watchlistNews || undefined} />
 
             {selectedTicker ? (() => {
               const s = displayStocks.find(x => x.ticker === selectedTicker);
@@ -1496,14 +1636,18 @@ export default function Home() {
               const appetite = riskAppetites[idx];
               return (
               <>
-              <Card className="border overflow-hidden">
+              <Card className="rounded-2xl border-slate-100 shadow-sm overflow-hidden">
                 {/* Header */}
-                <CardHeader className="pb-2 pt-3 px-4">
-                  <CardTitle className="text-sm flex items-center gap-2 flex-wrap justify-between">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-bold text-base">{s.name}</span>
-                      <Badge variant="outline" className="text-xs font-mono">{s.ticker}</Badge>
-                      <Badge className="text-xs bg-muted text-muted-foreground hover:bg-muted">{s.sector}</Badge>
+                <CardHeader className="pb-3 pt-4 px-5 border-b border-slate-50">
+                  <CardTitle className="flex items-center justify-between">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <span className="font-bold text-lg text-slate-900">{s.name}</span>
+                      <Badge variant="outline" className="text-xs font-mono text-slate-500 border-slate-200 bg-white">{s.ticker}</Badge>
+                      <Badge className="text-xs bg-slate-100 text-slate-600 hover:bg-slate-100 font-normal">{s.sector}</Badge>
+                    </div>
+                    <div className="text-right hidden sm:block">
+                      <div className="text-xs text-slate-400">建议仓位</div>
+                      <div className="text-lg font-bold text-slate-900">{aiPcts[idx]}%</div>
                     </div>
                   </CardTitle>
                 </CardHeader>
@@ -1925,45 +2069,53 @@ export default function Home() {
                       return <Badge className={`text-[10px] shrink-0 ${color}`}>{label}</Badge>;
                     };
                     return (
-                      <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-lg">
-                        <div className="flex items-center justify-between mb-2">
-                          <div className="font-bold text-indigo-700 text-sm flex items-center gap-1"><MessageCircle className="w-4 h-4"/> 消息面（研报 / 股吧 / 论坛）</div>
+                      <div className="p-4 bg-white border border-slate-100 rounded-2xl shadow-sm">
+                        <div className="flex items-center justify-between mb-3">
+                          <div className="font-semibold text-slate-800 text-sm flex items-center gap-1.5"><MessageCircle className="w-4 h-4 text-blue-500"/> 消息面</div>
                           <Badge variant="outline" className={`text-xs ${overallColor}`}>{overallLabel}</Badge>
                         </div>
-                        <div className="text-xs text-indigo-600 mb-2">
-                          共 {posts.length} 条热门话题：{bullish} 条利好 / {bearish} 条利空 / {neutral} 条中性
-                          <span className="ml-2 text-muted-foreground">（情绪词 +{totalBull}/-{totalBear}，已纳入情绪面评分）</span>
+                        <div className="text-xs text-slate-500 mb-3">
+                          共 {posts.length} 条：{bullish} 利好 / {bearish} 利空 / {neutral} 中性
+                          <span className="ml-2 text-slate-400">（情绪词 +{totalBull}/-{totalBear}）</span>
                         </div>
                         <div className="max-h-80 overflow-y-auto pr-1 space-y-2">
                           {[...grouped.entries()].map(([source, list]) => (
-                            <div key={source} className="bg-white/60 rounded border border-indigo-100 p-2">
-                              <div className="flex items-center justify-between mb-1">
-                                <span className="text-xs font-bold text-indigo-700">{source}</span>
+                            <div key={source} className="bg-slate-50/60 rounded-xl border border-slate-100 p-2.5">
+                              <div className="flex items-center justify-between mb-1.5">
+                                <span className="text-xs font-semibold text-slate-700">{source}</span>
                                 {list.length > 0 && (
-                                  <span className="text-[10px] text-muted-foreground">
+                                  <span className="text-[10px] text-slate-400">
                                     {list.filter((p) => p.sentiment === "bullish").length}利/{list.filter((p) => p.sentiment === "bearish").length}空/{list.filter((p) => p.sentiment === "neutral").length}中
                                   </span>
                                 )}
                               </div>
                               {list.length === 0 ? (
-                                <div className="text-[10px] text-muted-foreground">暂无相关话题</div>
+                                <div className="text-[10px] text-slate-400">暂无相关话题</div>
                               ) : (
-                                <div className="space-y-1">
-                                  {list.slice(0, 3).map((p, i) => (
-                                    <div key={i} className="flex items-start gap-2 text-xs">
-                                      {p.url ? (
-                                        <a href={p.url} target="_blank" rel="noreferrer" className="flex-1 hover:text-indigo-700 hover:underline line-clamp-2">
-                                          {p.title}
-                                        </a>
-                                      ) : (
-                                        <span className="flex-1 line-clamp-2">{p.title}</span>
-                                      )}
-                                      {p.hot && <span className="text-[10px] text-muted-foreground shrink-0 hidden sm:inline">{p.hot}</span>}
-                                      {sentimentBadge(p.sentiment)}
-                                    </div>
-                                  ))}
+                                <div className="space-y-1.5">
+                                  {list.slice(0, 3).map((p, i) => {
+                                    const borderColor = p.sentiment === "bullish" ? "border-l-red-400" : p.sentiment === "bearish" ? "border-l-emerald-400" : "border-l-slate-300";
+                                    return (
+                                      <div key={i} className={`flex items-start gap-2 text-xs p-2 bg-white rounded-lg border border-slate-100 border-l-4 ${borderColor} shadow-sm`}>
+                                        {p.url ? (
+                                          <a href={p.url} target="_blank" rel="noreferrer" className="flex-1 hover:text-blue-600 hover:underline line-clamp-2 text-slate-700">
+                                            {p.title}
+                                          </a>
+                                        ) : (
+                                          <span className="flex-1 line-clamp-2 text-slate-700">{p.title}</span>
+                                        )}
+                                        {p.hot && <span className="text-[10px] text-slate-400 shrink-0 hidden sm:inline">{p.hot}</span>}
+                                        {p.isInWatchlist && (
+                                          <Badge className="text-[10px] shrink-0 bg-amber-50 text-amber-600 border-amber-200 font-normal">
+                                            <Star className="w-3 h-3 mr-0.5 fill-amber-400" />自选
+                                          </Badge>
+                                        )}
+                                        {sentimentBadge(p.sentiment)}
+                                      </div>
+                                    );
+                                  })}
                                   {list.length > 3 && (
-                                    <div className="text-[10px] text-muted-foreground pl-1">还有 {list.length - 3} 条...</div>
+                                    <div className="text-[10px] text-slate-400 pl-1">还有 {list.length - 3} 条...</div>
                                   )}
                                 </div>
                               )}

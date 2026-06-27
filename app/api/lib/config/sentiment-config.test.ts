@@ -35,6 +35,14 @@ describe("sentiment-config", () => {
     expect(DEFAULT_SENTIMENT_CONFIG.scores.mainlineWeak).toBeLessThan(0);
   });
 
+  it("includes message filter config", () => {
+    expect(DEFAULT_SENTIMENT_CONFIG.messageFilters.maxAgeDays).toBe(7);
+    expect(DEFAULT_SENTIMENT_CONFIG.messageFilters.spamKeywords.length).toBeGreaterThan(0);
+    expect(DEFAULT_SENTIMENT_CONFIG.messageFilters.minTitleLength).toBeGreaterThan(0);
+    expect(DEFAULT_SENTIMENT_CONFIG.messageFilters.watchlistNewsMaxItems).toBeGreaterThan(0);
+    expect(DEFAULT_SENTIMENT_CONFIG.messageFilters.dedupSimilarityThreshold).toBeGreaterThan(0);
+  });
+
   it("getSentimentConfig returns current config", () => {
     const custom = { ...DEFAULT_SENTIMENT_CONFIG, thresholds: { ...DEFAULT_SENTIMENT_CONFIG.thresholds, newsMaxItems: 5 } };
     setSentimentConfig(custom);

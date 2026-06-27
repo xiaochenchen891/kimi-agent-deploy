@@ -76,6 +76,19 @@ export interface SentimentScores {
   compositeMaxImpact: number;
 }
 
+export interface MessageFilters {
+  /** 消息最大保留天数（默认 7 天） */
+  maxAgeDays: number;
+  /** 判定为 spam/广告/低质的关键词 */
+  spamKeywords: string[];
+  /** 标题最小有效长度 */
+  minTitleLength: number;
+  /** 自选股聚合消息最大条数 */
+  watchlistNewsMaxItems: number;
+  /** 标题相似度去重阈值（0~1） */
+  dedupSimilarityThreshold: number;
+}
+
 export interface SentimentConfig {
   lexicon: {
     bullish: string[];
@@ -83,6 +96,7 @@ export interface SentimentConfig {
   };
   thresholds: SentimentThresholds;
   scores: SentimentScores;
+  messageFilters: MessageFilters;
 }
 
 export const DEFAULT_SENTIMENT_CONFIG: SentimentConfig = {
@@ -173,6 +187,33 @@ export const DEFAULT_SENTIMENT_CONFIG: SentimentConfig = {
     mainlineStrong: 5,
     mainlineWeak: -3,
     compositeMaxImpact: 10,
+  },
+  messageFilters: {
+    maxAgeDays: 7,
+    spamKeywords: [
+      "加群",
+      "荐股",
+      "老师",
+      "微信",
+      "qq",
+      "二维码",
+      "涨停敢死队",
+      "跟庄",
+      "稳赚",
+      "包赚",
+      "内幕",
+      "代操",
+      "配资",
+      "开户",
+      "送牛股",
+      "免费领取",
+      "点击领取",
+      "VIP",
+      "vip",
+    ],
+    minTitleLength: 5,
+    watchlistNewsMaxItems: 30,
+    dedupSimilarityThreshold: 0.85,
   },
 };
 

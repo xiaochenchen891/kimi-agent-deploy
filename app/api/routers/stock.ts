@@ -3,7 +3,8 @@ import iconv from "iconv-lite";
 import { createRouter, publicQuery } from "../middleware";
 import { normalizeTicker } from "../lib/ticker";
 import { detectMarketStress } from "../lib/analyzers/market-stress";
-import { fetchForumPosts } from "../lib/social-scraper";
+import { fetchForumPosts, parsePostTime } from "../lib/social-scraper";
+import { getSentimentConfig } from "../lib/config/sentiment-config";
 import { getMarketComposite } from "../lib/market-composite";
 import { analyzeSentiment } from "../lib/analyzers/sentiment";
 import { analyzeFundamental } from "../lib/analyzers/fundamental";
@@ -177,6 +178,55 @@ async function getThsSectorsForStockImpl(tsCode: string): Promise<string[]> {
     console.warn(`[ths_member] ${tsCode} 失败:`, e.message);
     return [];
   }
+}
+
+// 🆕 获取某个同花顺概念板块的成分股代码
+const thsSectorMembersCache = new Map<string, Promise<string[]>>();
+async function getThsMembersForSector(sectorCode: string): Promise<string[]> {
+  if (!thsSectorMembersCache.has(sectorCode)) {
+    thsSectorMembersCache.set(sectorCode, getThsMembersForSectorImpl(sectorCode));
+  }
+  return thsSectorMembersCache.get(sectorCode)!;
+}
+
+async function getThsMembersForSectorImpl(sectorCode: string): Promise<string[]> {
+  try {
+    const res = await callTushare("ths_member", { con_code: sectorCode }, "ts_code,con_code");
+    return (res.data?.items || []).map((item: any[]) => String(item[0]));
+  } catch (e: any) {
+    console.warn(`[ths_member sector] ${sectorCode} 失败:`, e.message);
+    return [];
+  }
+}
+
+// 🆕 AI 概念股集合：从名称匹配 AI 关键词的同花顺概念板块里取所有成分股的并集
+let aiStockClusterCache: { codes: Set<string>; expiresAt: number } | null = null;
+const AI_STOCK_CLUSTER_TTL_MS = 30 * 60 * 1000; // 30 分钟缓存
+
+async function getAiStockCluster(): Promise<Set<string>> {
+  if (aiStockClusterCache && aiStockClusterCache.expiresAt > Date.now()) {
+    return aiStockClusterCache.codes;
+  }
+  const cfg = getDataSourceConfig();
+  const sectorNames = await getThsSectorNames();
+  const aiSectorCodes: string[] = [];
+  const aiRegex = new RegExp(cfg.aiConceptKeywords.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "i");
+  for (const [code, name] of sectorNames.entries()) {
+    if (cfg.regex.excludeConcept.test(name)) continue;
+    if (aiRegex.test(name)) {
+      aiSectorCodes.push(code);
+    }
+  }
+  const allCodes = new Set<string>();
+  await Promise.all(
+    aiSectorCodes.slice(0, 30).map(async (code) => {
+      const members = await getThsMembersForSector(code);
+      for (const c of members) allCodes.add(c);
+    })
+  );
+  aiStockClusterCache = { codes: allCodes, expiresAt: Date.now() + AI_STOCK_CLUSTER_TTL_MS };
+  console.log(`[aiStockCluster] 构建完成，AI 概念板块 ${aiSectorCodes.length} 个，去重后股票 ${allCodes.size} 只`);
+  return allCodes;
 }
 
 // 🆕 获取股票所属行业
@@ -577,18 +627,55 @@ async function getYesterdayLimitUpReturn(tradeDate: string): Promise<{ avgReturn
   }
 }
 
+// 🆕 判断一个板块是否属于 AI 主线：名称直接命中，或成分股与 AI 概念股高度重叠
+async function isMainlineSector(sector: { code: string; name: string }, aiCluster: Set<string>, threshold: number): Promise<boolean> {
+  if (MAINLINE_SECTOR_RE.test(sector.name)) return true;
+  const members = await getThsMembersForSector(sector.code);
+  if (members.length === 0 || aiCluster.size === 0) return false;
+  let overlap = 0;
+  for (const code of members) {
+    if (aiCluster.has(code)) overlap++;
+  }
+  const ratio = overlap / members.length;
+  if (ratio >= threshold) {
+    console.log(`[mainlineSector] 成分股重叠判定：${sector.name} 与 AI 概念股重叠 ${(ratio * 100).toFixed(1)}% (${overlap}/${members.length})`);
+  }
+  return ratio >= threshold;
+}
+
 // 🆕 获取主线板块强度统计
 async function getMainlineSectorStats(tradeDate: string): Promise<{ avgPctChg: number; top10Count: number; consecutiveDays: number } | null> {
   try {
+    const cfg = getDataSourceConfig();
     const ranking = await getSectorRanking(tradeDate);
     const byPct = ranking.sectors.sort((a, b) => b.pctChg - a.pctChg);
-    const mainlineSectors = byPct.filter((s) => MAINLINE_SECTOR_RE.test(s.name));
+    const aiCluster = await getAiStockCluster();
+
+    // 名称直接命中的主线板块全部纳入平均
+    const directMainline = byPct.filter((s) => MAINLINE_SECTOR_RE.test(s.name));
+
+    // 对非名称命中的板块，只检测涨幅靠前的前 30 个是否与 AI 概念股重叠（控制 API 调用量）
+    const overlapCandidates = byPct
+      .filter((s) => !MAINLINE_SECTOR_RE.test(s.name))
+      .slice(0, 30);
+    const overlapChecks = await Promise.all(
+      overlapCandidates.map(async (s) => ({ sector: s, isMainline: await isMainlineSector(s, aiCluster, cfg.mainlineSectorOverlapThreshold) }))
+    );
+    const overlapMainline = overlapChecks.filter((x) => x.isMainline).map((x) => x.sector);
+
+    const mainlineSectors = [...directMainline, ...overlapMainline];
     if (mainlineSectors.length === 0) {
       return { avgPctChg: 0, top10Count: 0, consecutiveDays: 0 };
     }
     const avgPctChg = mainlineSectors.reduce((s, x) => s + x.pctChg, 0) / mainlineSectors.length;
+
+    // 前 10 名中的主线板块数量：前 10 一定在前 30 候选里，直接复用检测结果
     const top10 = byPct.slice(0, 10);
-    const top10Count = top10.filter((s) => MAINLINE_SECTOR_RE.test(s.name)).length;
+    const top10Set = new Set(top10.map((s) => s.code));
+    const directTop10 = top10.filter((s) => MAINLINE_SECTOR_RE.test(s.name)).length;
+    const overlapTop10 = overlapChecks.filter((x) => top10Set.has(x.sector.code) && x.isMainline).length;
+    const top10Count = directTop10 + overlapTop10;
+
     return { avgPctChg, top10Count, consecutiveDays: avgPctChg > 0 ? 1 : 0 };
   } catch (e: any) {
     console.warn("[mainlineSectorStats] 失败:", e.message);
@@ -821,19 +908,81 @@ async function fetchEastmoneyTopicNews(name: string, tsCode?: string): Promise<A
   return results.slice(0, 10);
 }
 
+// ============================================================
+// 消息面过滤工具（用于 announcements / majorNews / hotNews / topicNews）
+// ============================================================
+
+interface NewsLikeItem {
+  title: string;
+  date?: string;
+  time?: string;
+  [key: string]: any;
+}
+
+function isWithinRecency(item: NewsLikeItem, days?: number): boolean {
+  const cfg = getSentimentConfig().messageFilters;
+  const maxAgeDays = days ?? cfg.maxAgeDays;
+  const cutoff = new Date(Date.now() - maxAgeDays * 86400000);
+  cutoff.setHours(0, 0, 0, 0);
+  const t = parsePostTime(item.time || item.date);
+  if (!t) return true;
+  return t.getTime() >= cutoff.getTime();
+}
+
+function isNotSpam(item: NewsLikeItem): boolean {
+  const cfg = getSentimentConfig().messageFilters;
+  if (!item.title || item.title.length < cfg.minTitleLength) return false;
+  const spamPattern = new RegExp(
+    cfg.spamKeywords.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"),
+    "i"
+  );
+  return !spamPattern.test(item.title);
+}
+
+function deduplicateNews<T extends NewsLikeItem>(items: T[]): T[] {
+  const seen = new Set<string>();
+  return items.filter((it) => {
+    const key = it.title.replace(/[^\u4e00-\u9fa5a-z0-9]/gi, "").toLowerCase().slice(0, 50);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function filterNewsItems<T extends NewsLikeItem>(items: T[], days?: number): T[] {
+  return deduplicateNews(items.filter((it) => isWithinRecency(it, days) && isNotSpam(it)));
+}
+
+function tagWatchlist<T extends NewsLikeItem & { isInWatchlist?: boolean }>(items: T[], watchlist: string[], _name?: string, tsCode?: string): T[] {
+  if (!watchlist.length) return items;
+  const normalized = new Set(watchlist.map((t) => normalizeTicker(t)));
+  const watchlistCodes = watchlist.map((t) => t.split(".")[0]).filter(Boolean);
+  return items.map((it) => {
+    let inWatchlist = false;
+    // 当前个股本身就在自选股
+    if (tsCode && normalized.has(normalizeTicker(tsCode))) inWatchlist = true;
+    // 市场消息标题提到某只自选股代码
+    if (!inWatchlist && watchlistCodes.length > 0) {
+      const title = it.title || "";
+      inWatchlist = watchlistCodes.some((code) => title.includes(code));
+    }
+    return { ...it, isInWatchlist: inWatchlist };
+  });
+}
+
 // 🆕 个股消息面（公告 + 市场热讯 + 个股相关新闻 + 东财高讨论度）
-async function fetchNewsForStock(tsCode: string, name: string) {
-  const announcements: Array<{ date: string; title: string; url: string }> = [];
+async function fetchNewsForStock(tsCode: string, name: string, watchlist: string[] = []) {
+  let announcements: Array<{ date: string; title: string; url: string; isInWatchlist?: boolean }> = [];
   try {
-    announcements.push(...(await fetchSinaAnnouncements(tsCode)));
+    announcements = filterNewsItems(await fetchSinaAnnouncements(tsCode));
   } catch (e: any) {
     console.warn(`[sina announcements] ${tsCode} 失败:`, e.message);
   }
 
   // 市场快讯（新浪 7x24 财经）
-  let marketNews: Array<{ time: string; title: string; src: string }> = [];
+  let marketNews: Array<{ time: string; title: string; url: string; src: string }> = [];
   try {
-    marketNews = await fetchSinaHotNews();
+    marketNews = filterNewsItems(await fetchSinaHotNews());
   } catch (e: any) {
     console.warn("[sina 7x24] 失败:", e.message);
   }
@@ -849,10 +998,10 @@ async function fetchNewsForStock(tsCode: string, name: string) {
   }
 
   // 东方财富高讨论度内容（股吧热帖 + 财经新闻 + 问董秘）
-  const topicNews: Array<{ rank: number; title: string; hot: string; url: string }> = [];
+  let topicNews: Array<{ rank: number; title: string; hot: string; url: string; isInWatchlist?: boolean }> = [];
   if (name) {
     try {
-      topicNews.push(...(await fetchEastmoneyTopicNews(name, tsCode)));
+      topicNews = filterNewsItems(await fetchEastmoneyTopicNews(name, tsCode));
     } catch (e: any) {
       console.warn(`[eastmoney topic] ${name} 失败:`, e.message);
     }
@@ -871,11 +1020,11 @@ async function fetchNewsForStock(tsCode: string, name: string) {
   return {
     ticker: tsCode,
     name,
-    announcements: announcements.slice(0, 10),
-    majorNews: majorNews.slice(0, 10),
-    hotNews: hotNews.slice(0, 10),
-    topicNews: topicNews.slice(0, 10),
-    forumPosts: forumResult.posts,
+    announcements: tagWatchlist(announcements.slice(0, 10), watchlist, name, tsCode),
+    majorNews: tagWatchlist(majorNews.slice(0, 10), watchlist, name, tsCode),
+    hotNews: tagWatchlist(hotNews.slice(0, 10), watchlist, name, tsCode),
+    topicNews: tagWatchlist(topicNews.slice(0, 10), watchlist, name, tsCode),
+    forumPosts: tagWatchlist(forumResult.posts, watchlist, name, tsCode),
     forumSourceStatus: forumResult.sourceStatus,
   };
 }
@@ -1243,11 +1392,86 @@ export const stockRouter = createRouter({
     }),
 
   getNewsSentiment: publicQuery
-    .input(z.object({ ticker: z.string(), name: z.string().optional() }))
+    .input(z.object({ ticker: z.string(), name: z.string().optional(), watchlist: z.array(z.string()).optional() }))
     .query(async ({ input }) => {
       const tsCode = normalizeTicker(input.ticker);
-      const news = await fetchNewsForStock(tsCode, input.name || tsCode);
+      const news = await fetchNewsForStock(tsCode, input.name || tsCode, input.watchlist || []);
       return news;
+    }),
+
+  getWatchlistNewsSentiment: publicQuery
+    .input(z.object({ tickers: z.array(z.string()) }))
+    .query(async ({ input }) => {
+      const cfg = getSentimentConfig().messageFilters;
+      const normalized = input.tickers.map(normalizeTicker);
+      const stockBasicMap = await getStockBasicMap();
+      const results = await Promise.all(
+        normalized.map(async (tsCode) => {
+          const name = stockBasicMap.get(tsCode)?.name || tsCode;
+          try {
+            return await fetchNewsForStock(tsCode, name, normalized);
+          } catch (e: any) {
+            console.warn(`[watchlist news] ${tsCode} 失败:`, e.message);
+            return null;
+          }
+        })
+      );
+      const allPosts: Array<{ source: string; title: string; hot?: string; url?: string; time?: string; sentiment?: string; bull?: number; bear?: number; isInWatchlist?: boolean; ticker?: string; name?: string }> = [];
+      for (const r of results) {
+        if (!r) continue;
+        const { ticker, name } = r;
+        for (const p of r.forumPosts || []) {
+          allPosts.push({ ...p, ticker, name });
+        }
+        for (const p of r.topicNews || []) {
+          allPosts.push({
+            source: "东财话题",
+            title: p.title,
+            hot: p.hot,
+            url: p.url,
+            sentiment: "neutral",
+            bull: 0,
+            bear: 0,
+            ticker,
+            name,
+          });
+        }
+        for (const p of r.announcements || []) {
+          allPosts.push({
+            source: "个股公告",
+            title: p.title,
+            time: p.date,
+            url: p.url,
+            sentiment: "neutral",
+            bull: 0,
+            bear: 0,
+            isInWatchlist: p.isInWatchlist,
+            ticker,
+            name,
+          });
+        }
+      }
+      // 按时间倒序 + 来源优先级排序，去重后截断
+      allPosts.sort((a, b) => {
+        const timeA = parsePostTime(a.time)?.getTime() || 0;
+        const timeB = parsePostTime(b.time)?.getTime() || 0;
+        if (timeB !== timeA) return timeB - timeA;
+        const prioA = (a.source === "东财研报" ? 400 : a.source === "机构调研" ? 300 : a.source === "龙虎榜" ? 200 : 0);
+        const prioB = (b.source === "东财研报" ? 400 : b.source === "机构调研" ? 300 : b.source === "龙虎榜" ? 200 : 0);
+        return prioB - prioA;
+      });
+      const seen = new Set<string>();
+      const deduped = allPosts.filter((p) => {
+        const key = p.title.replace(/[^\u4e00-\u9fa5a-z0-9]/gi, "").toLowerCase().slice(0, 50);
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      return {
+        tickers: normalized,
+        posts: deduped.slice(0, cfg.watchlistNewsMaxItems),
+        total: deduped.length,
+      };
     }),
 
   getRealtimeQuotes: publicQuery

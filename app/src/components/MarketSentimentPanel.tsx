@@ -123,18 +123,18 @@ export function MarketSentimentPanel({ marketSentiment }: Props) {
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="w-full">
-      <div className="rounded-xl border bg-card text-card-foreground shadow-sm">
+      <div className="rounded-2xl border border-slate-100 bg-white shadow-sm">
         <CollapsibleTrigger asChild>
-          <button className="flex w-full items-center justify-between px-4 py-3 text-left hover:bg-muted/50 transition-colors">
-            <div className="flex items-center gap-2 font-semibold text-sm">
+          <button className="flex w-full items-center justify-between px-5 py-4 text-left hover:bg-slate-50/60 transition-colors rounded-2xl">
+            <div className="flex items-center gap-2 font-semibold text-sm text-slate-800">
               <Activity className="w-4 h-4 text-blue-500" />
               市场情绪指标
             </div>
-            <ChevronDown className={`w-4 h-4 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
+            <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`} />
           </button>
         </CollapsibleTrigger>
         <CollapsibleContent className="overflow-hidden transition-all data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 pt-0">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-5 pt-0">
             {!marketSentiment && (
               <div className="col-span-full text-xs text-muted-foreground py-2">
                 市场情绪数据加载中，请确保已添加股票并等待数据返回...
@@ -149,9 +149,9 @@ export function MarketSentimentPanel({ marketSentiment }: Props) {
             )}
 
             {/* 涨停跌停家数比 + 行业/概念分布 */}
-            <div className="col-span-full rounded-lg border p-3 space-y-2">
+            <div className="col-span-full rounded-2xl border border-slate-100 bg-slate-50/50 p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <div className="text-xs text-muted-foreground">涨停跌停家数比</div>
+                <div className="text-xs font-medium text-slate-500">涨停跌停家数比</div>
                 <div className={`flex items-center gap-1 text-xs font-medium ${ratioColor}`}>
                   {ratioIcon}
                   {ratioLabel}
@@ -160,19 +160,19 @@ export function MarketSentimentPanel({ marketSentiment }: Props) {
 
               {/* 核心指标 */}
               <div className="flex items-center gap-6 text-xs">
-                <div>
-                  <div className="text-2xl font-bold">{formatRatio(ratio)}</div>
-                  <div className="text-[10px] text-muted-foreground">
+                <div className="p-3 bg-white rounded-xl border border-slate-100 flex-1">
+                  <div className="text-2xl font-bold text-slate-800">{formatRatio(ratio)}</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">
                     上涨 {marketSentiment?.upCount ?? "--"} / 下跌 {marketSentiment?.downCount ?? "--"}
                   </div>
                 </div>
-                <div className="text-center">
-                  <div className="font-bold text-red-500 text-lg">{marketSentiment?.limitUpCount ?? "--"}</div>
-                  <div className="text-[10px] text-muted-foreground">涨停</div>
+                <div className="p-3 bg-white rounded-xl border border-slate-100 text-center flex-1">
+                  <div className="font-bold text-red-500 text-xl">{marketSentiment?.limitUpCount ?? "--"}</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">涨停</div>
                 </div>
-                <div className="text-center">
-                  <div className="font-bold text-emerald-500 text-lg">{marketSentiment?.limitDownCount ?? "--"}</div>
-                  <div className="text-[10px] text-muted-foreground">跌停</div>
+                <div className="p-3 bg-white rounded-xl border border-slate-100 text-center flex-1">
+                  <div className="font-bold text-emerald-500 text-xl">{marketSentiment?.limitDownCount ?? "--"}</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">跌停</div>
                 </div>
               </div>
 
@@ -210,27 +210,27 @@ export function MarketSentimentPanel({ marketSentiment }: Props) {
             </div>
 
             {/* 昨日涨停收益 */}
-            <div className="rounded-lg border p-3 space-y-1">
-              <div className="text-xs text-muted-foreground">昨日涨停股今日收益</div>
-              <div className="text-xl font-bold">{yesterday ? formatPct(yesterday.avgReturn) : "--"}</div>
+            <div className="rounded-2xl border border-slate-100 bg-white p-4 space-y-2 shadow-sm">
+              <div className="text-xs font-medium text-slate-500">昨日涨停股今日收益</div>
+              <div className="text-2xl font-bold text-slate-800">{yesterday ? formatPct(yesterday.avgReturn) : "--"}</div>
               <div className={`flex items-center gap-1 text-xs font-medium ${yesterdayColor}`}>
                 {yesterday && yesterday.count >= 5 ? <TrendingUp className="w-4 h-4" /> : <Minus className="w-4 h-4" />}
                 {yesterdayLabel}
               </div>
-              <div className="text-[10px] text-muted-foreground">
+              <div className="text-[10px] text-slate-400">
                 样本数 {yesterday?.count ?? "--"}
               </div>
             </div>
 
             {/* 主线板块强度 */}
-            <div className="rounded-lg border p-3 space-y-1">
-              <div className="text-xs text-muted-foreground">主线板块强度</div>
-              <div className="text-xl font-bold">{mainline ? formatPct(mainline.avgPctChg) : "--"}</div>
+            <div className="rounded-2xl border border-slate-100 bg-white p-4 space-y-2 shadow-sm">
+              <div className="text-xs font-medium text-slate-500">主线板块强度</div>
+              <div className="text-2xl font-bold text-slate-800">{mainline ? formatPct(mainline.avgPctChg) : "--"}</div>
               <div className={`flex items-center gap-1 text-xs font-medium ${mainlineColor}`}>
                 {mainline ? <TrendingUp className="w-4 h-4" /> : <Minus className="w-4 h-4" />}
                 {mainlineLabel}
               </div>
-              <div className="text-[10px] text-muted-foreground">
+              <div className="text-[10px] text-slate-400">
                 涨幅前 10 占 {mainline?.top10Count ?? "--"} 席
               </div>
             </div>

@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>方案二：数据驾驶舱风</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', 'Noto Sans SC', sans-serif; background: #0f172a; color: #e2e8f0; }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+    .glass { background: rgba(30, 41, 59, 0.8); backdrop-filter: blur(10px); border: 1px solid rgba(148, 163, 184, 0.1); }
+    .glow-red { box-shadow: 0 0 20px rgba(239, 68, 68, 0.15); }
+    .glow-green { box-shadow: 0 0 20px rgba(34, 197, 94, 0.15); }
+  </style>
+</head>
+<body class="min-h-screen p-4 md:p-6">
+  <div class="max-w-7xl mx-auto space-y-5">
+    <!-- Header -->
+    <div class="flex items-center justify-between">
+      <div class="flex items-center gap-4">
+        <div class="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center font-bold text-lg">K</div>
+        <div>
+          <h1 class="text-xl font-bold text-white">投资驾驶舱</h1>
+          <p class="text-xs text-slate-400 mono">2026-06-25 14:32:18 · 实时行情</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-3">
+        <button class="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-300 border border-slate-700">深色</button>
+        <span class="w-8 h-8 rounded-full bg-slate-700 flex items-center justify-center text-xs">U</span>
+      </div>
+    </div>
+
+    <!-- KPI Row -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div class="glass rounded-xl p-4 glow-red">
+        <div class="text-xs text-slate-400 mb-1">总市值仓位</div>
+        <div class="text-2xl font-bold text-white mono">78.0%</div>
+        <div class="text-xs text-red-400 mt-1">▲ 较昨日 +3.2%</div>
+      </div>
+      <div class="glass rounded-xl p-4">
+        <div class="text-xs text-slate-400 mb-1">今日预估盈亏</div>
+        <div class="text-2xl font-bold text-red-400 mono">+12,450</div>
+        <div class="text-xs text-slate-500 mt-1">3 只持仓</div>
+      </div>
+      <div class="glass rounded-xl p-4">
+        <div class="text-xs text-slate-400 mb-1">市场情绪</div>
+        <div class="text-2xl font-bold text-emerald-400 mono">72</div>
+        <div class="text-xs text-emerald-400/70 mt-1">偏多 · 涨停 98 家</div>
+      </div>
+      <div class="glass rounded-xl p-4">
+        <div class="text-xs text-slate-400 mb-1">风险等级</div>
+        <div class="text-2xl font-bold text-amber-400 mono">中</div>
+        <div class="w-full h-1.5 bg-slate-700 rounded-full mt-2">
+          <div class="w-[45%] h-full bg-amber-400 rounded-full"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Grid -->
+    <div class="grid lg:grid-cols-3 gap-5">
+      <!-- Stock List -->
+      <div class="glass rounded-xl p-4">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="text-sm font-semibold text-white">持仓列表</h2>
+          <span class="text-xs text-slate-500">3 只股票</span>
+        </div>
+        <div class="space-y-2">
+          <div class="p-3 rounded-lg bg-blue-600/20 border border-blue-500/30 cursor-pointer">
+            <div class="flex items-center justify-between">
+              <div>
+                <div class="font-bold text-white">比亚迪</div>
+                <div class="text-xs text-slate-400 mono">002594.SZ</div>
+              </div>
+              <div class="text-right">
+                <div class="font-bold text-red-400 mono">268.50</div>
+                <div class="text-xs text-red-400">+2.02%</div>
+              </div>
+            </div>
+            <div class="mt-2 h-8 flex items-end gap-0.5">
+              <div class="w-1/6 bg-blue-500/40 rounded-sm" style="height: 40%"></div>
+              <div class="w-1/6 bg-blue-500/40 rounded-sm" style="height: 60%"></div>
+              <div class="w-1/6 bg-blue-500/40 rounded-sm" style="height: 45%"></div>
+              <div class="w-1/6 bg-blue-500/40 rounded-sm" style="height: 80%"></div>
+              <div class="w-1/6 bg-blue-500/40 rounded-sm" style="height: 70%"></div>
+              <div class="w-1/6 bg-red-500/60 rounded-sm" style="height: 90%"></div>
+            </div>
+          </div>
+          <div class="p-3 rounded-lg bg-slate-800/50 border border-slate-700 cursor-pointer hover:bg-slate-800 transition">
+            <div class="flex items-center justify-between">
+              <div>
+                <div class="font-bold text-slate-300">赣锋锂业</div>
+                <div class="text-xs text-slate-500 mono">002460.SZ</div>
+              </div>
+              <div class="text-right">
+                <div class="font-bold text-slate-300 mono">71.62</div>
+                <div class="text-xs text-emerald-400">+0.35%</div>
+              </div>
+            </div>
+          </div>
+          <div class="p-3 rounded-lg bg-slate-800/50 border border-slate-700 cursor-pointer hover:bg-slate-800 transition">
+            <div class="flex items-center justify-between">
+              <div>
+                <div class="font-bold text-slate-300">信维通信</div>
+                <div class="text-xs text-slate-500 mono">300136.SZ</div>
+              </div>
+              <div class="text-right">
+                <div class="font-bold text-slate-300 mono">103.12</div>
+                <div class="text-xs text-red-400">-0.82%</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Detail Panel -->
+      <div class="lg:col-span-2 space-y-5">
+        <!-- Top Detail -->
+        <div class="glass rounded-xl p-5">
+          <div class="flex items-start justify-between">
+            <div>
+              <div class="flex items-center gap-3">
+                <h2 class="text-2xl font-bold text-white">比亚迪</h2>
+                <span class="text-xs px-2 py-1 rounded bg-slate-700 text-slate-300 mono">002594.SZ</span>
+                <span class="text-xs px-2 py-1 rounded bg-blue-900/50 text-blue-300 border border-blue-700/50">汽车整车</span>
+              </div>
+              <div class="flex items-baseline gap-3 mt-2">
+                <span class="text-4xl font-bold text-red-400 mono">268.50</span>
+                <span class="text-lg font-medium text-red-400">+5.32</span>
+                <span class="text-sm px-2 py-0.5 rounded bg-red-500/20 text-red-400">+2.02%</span>
+              </div>
+            </div>
+            <div class="text-right">
+              <div class="text-xs text-slate-400 mb-1">AI 建议</div>
+              <div class="text-xl font-bold text-emerald-400">持有</div>
+              <div class="text-xs text-slate-500 mt-1">目标仓位 78%</div>
+            </div>
+          </div>
+
+          <!-- Position Ring -->
+          <div class="grid md:grid-cols-3 gap-4 mt-6">
+            <div class="p-4 rounded-lg bg-slate-800/50">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs text-slate-400">当前仓位</span>
+                <span class="text-lg font-bold text-white mono">78%</span>
+              </div>
+              <div class="h-2 bg-slate-700 rounded-full overflow-hidden">
+                <div class="h-full w-[78%] bg-gradient-to-r from-blue-500 to-cyan-400 rounded-full"></div>
+              </div>
+            </div>
+            <div class="p-4 rounded-lg bg-slate-800/50">
+              <div class="text-xs text-slate-400 mb-1">技术面评分</div>
+              <div class="flex items-end gap-2">
+                <span class="text-2xl font-bold text-blue-400 mono">51</span>
+                <span class="text-xs text-slate-500 mb-1">/100</span>
+              </div>
+            </div>
+            <div class="p-4 rounded-lg bg-slate-800/50">
+              <div class="text-xs text-slate-400 mb-1">情绪面评分</div>
+              <div class="flex items-end gap-2">
+                <span class="text-2xl font-bold text-emerald-400 mono">60</span>
+                <span class="text-xs text-slate-500 mb-1">/100</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Watchlist News -->
+        <div class="glass rounded-xl p-5">
+          <div class="flex items-center gap-2 mb-4">
+            <svg class="w-4 h-4 text-amber-400" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
+            <h3 class="text-sm font-semibold text-white">自选股消息</h3>
+            <span class="text-xs text-slate-500">近 7 天 · 12 条</span>
+          </div>
+          <div class="space-y-2">
+            <div class="flex items-center gap-3 p-3 rounded-lg bg-slate-800/30 border-l-2 border-red-500">
+              <span class="text-xs text-slate-500 mono">06-25</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-300">东财研报</span>
+              <span class="flex-1 text-sm text-slate-200">比亚迪Q2业绩超预期，机构增持</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-red-500/20 text-red-400">利好</span>
+            </div>
+            <div class="flex items-center gap-3 p-3 rounded-lg bg-slate-800/30 border-l-2 border-red-500">
+              <span class="text-xs text-slate-500 mono">06-25</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-300">东财股吧</span>
+              <span class="flex-1 text-sm text-slate-200">比亚迪今天放量突破，看好后市</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-400">自选</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Signals -->
+        <div class="glass rounded-xl p-5">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-semibold text-white">风险信号 & 操作建议</h3>
+            <button class="text-xs text-blue-400">展开 ▼</button>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <span class="text-xs px-2 py-1 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">MACD红柱</span>
+            <span class="text-xs px-2 py-1 rounded bg-blue-500/20 text-blue-400 border border-blue-500/30">+5.3%大涨</span>
+            <span class="text-xs px-2 py-1 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30">ADX=28.8 趋势较强</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

@@ -32,7 +32,7 @@ export const userStocksRouter = createRouter({
         name: z.string().min(1).max(50),
         sector: z.string().max(30).optional(),
         stockData: z.string().optional(),
-        positionPct: z.number().int().min(0).max(100).default(0),
+        positionPct: z.number().int().min(0).max(100).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -52,28 +52,31 @@ export const userStocksRouter = createRouter({
         .limit(1);
 
       if (existing.length > 0) {
-        // Update existing
+        // Update existing：未传 positionPct 时不覆盖已有仓位
+        const updateData: Partial<typeof schema.userStocks.$inferInsert> = {
+          name: input.name,
+          sector: input.sector || existing[0].sector,
+          stockData: input.stockData || existing[0].stockData,
+          updatedAt: new Date(),
+        };
+        if (input.positionPct !== undefined) {
+          updateData.positionPct = input.positionPct;
+        }
         await getDb()
           .update(schema.userStocks)
-          .set({
-            name: input.name,
-            sector: input.sector || existing[0].sector,
-            stockData: input.stockData || existing[0].stockData,
-            positionPct: input.positionPct,
-            updatedAt: new Date(),
-          })
+          .set(updateData)
           .where(eq(schema.userStocks.id, existing[0].id));
         return { ...existing[0], ...input, ticker, updatedAt: new Date() };
       }
 
-      // Insert new
+      // Insert new：未传 positionPct 时默认 0
       await getDb().insert(schema.userStocks).values({
         userId,
         ticker,
         name: input.name,
         sector: input.sector,
         stockData: input.stockData,
-        positionPct: input.positionPct,
+        positionPct: input.positionPct ?? 0,
       });
 
       const inserted = await getDb()

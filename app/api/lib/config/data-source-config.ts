@@ -84,6 +84,10 @@ export interface DataSourceConfig {
     mainlineSector: RegExp;
     excludeConcept: RegExp;
   };
+  /** 用于主线板块“成分股重叠”判定的 AI 概念关键词（同花顺概念名称） */
+  aiConceptKeywords: string[];
+  /** 板块成分股与 AI 概念股集合重叠比例阈值，超过即视为 AI 相关主线 */
+  mainlineSectorOverlapThreshold: number;
 }
 
 export const DEFAULT_DATA_SOURCE_CONFIG: DataSourceConfig = {
@@ -203,6 +207,27 @@ export const DEFAULT_DATA_SOURCE_CONFIG: DataSourceConfig = {
     mainlineSector: /CPO|光模块|光通信|芯片|半导体|存储|封测|PCB|算力|服务器|AI|液冷|铜缆/i,
     excludeConcept: /^(同花顺|融资融券)|昨日|\(A股\)$|指数|主板|股通|QFII|重仓|贝塔值|减持新规|新高|强势|近期|百日|专精特新|国企改革/,
   },
+  aiConceptKeywords: [
+    "AI",
+    "人工智能",
+    "CPO",
+    "光模块",
+    "光通信",
+    "光刻",
+    "芯片",
+    "半导体",
+    "存储",
+    "封测",
+    "PCB",
+    "算力",
+    "服务器",
+    "液冷",
+    "铜缆",
+    "数据中心",
+    "云计算",
+    "边缘计算",
+  ],
+  mainlineSectorOverlapThreshold: 0.3,
 };
 
 let configuredDataSourceConfig: DataSourceConfig = DEFAULT_DATA_SOURCE_CONFIG;
