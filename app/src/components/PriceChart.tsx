@@ -51,12 +51,12 @@ export default function PriceChart({ ticker: _ticker, name, ma10, ma5, close, su
     [support, resistance, stopLoss, addLow, addHigh, hasAddZone]
   );
 
-  // Build ~30 trading days of real historical data.
+  // Build real historical data from the passed history.
   // If history is not available, fall back to a minimal placeholder series.
   const data: PriceData[] = useMemo(() => {
     if (history && history.dates.length > 0 && history.closes.length > 0) {
       const len = Math.min(history.dates.length, history.closes.length);
-      const startIdx = Math.max(0, len - 30);
+      const startIdx = 0; // 展示全部传入的历史数据，由父组件控制周期
       const series: PriceData[] = [];
       for (let i = startIdx; i < len; i++) {
         const closes = history.closes.slice(Math.max(0, i - 4), i + 1);

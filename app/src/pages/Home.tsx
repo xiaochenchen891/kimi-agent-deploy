@@ -534,7 +534,7 @@ export default function Home() {
   });
 
   const { data: dailyHistory, refetch: refetchDailyHistory } = trpc.stock.getDailyHistory.useQuery(
-    { tickers: stockData.map((s) => s.ticker), days: 90 },
+    { tickers: stockData.map((s) => s.ticker), days: 90 }, // 约 2 个月交易日
     { enabled: stockData.length > 0, refetchInterval: 60 * 1000 }
   );
 
@@ -1432,6 +1432,17 @@ export default function Home() {
                     <div className="text-xs mt-1">
                       <span className="text-emerald-600">支撑{support.toFixed(1)}</span> | <span className="text-red-600">压力{resistance.toFixed(1)}</span>
                     </div>
+                    {(() => {
+                      const isBull = s.ma5 > s.ma10 && s.ma10 > s.ma20;
+                      const isBear = s.ma5 < s.ma10 && s.ma10 < s.ma20;
+                      const trendLabel = isBull ? "上升趋势" : isBear ? "下降趋势" : "震荡趋势";
+                      const trendClass = isBull ? "bg-red-50 text-red-600 border-red-200" : isBear ? "bg-emerald-50 text-emerald-600 border-emerald-200" : "bg-amber-50 text-amber-600 border-amber-200";
+                      return (
+                        <div className={`text-[10px] mt-1.5 px-2 py-0.5 rounded-full border inline-block font-medium ${trendClass}`}>
+                          {trendLabel} · MA5/10/20
+                        </div>
+                      );
+                    })()}
                     <div className={`text-xs mt-1.5 px-2 py-1 rounded font-medium ${hint.bgClass} ${hint.colorClass}`}>
                       <span className="mr-1">{hint.icon}</span>{hint.text}
                     </div>
