@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { toast } from "sonner";
 import type { Stock } from "@/types/stock";
 
@@ -103,7 +103,7 @@ function checkCrashRisk(stock: Stock): RiskCheck {
 export function PreMarketBrief({ holdings, positions }: PreMarketBriefProps) {
   const [alerts, setAlerts] = useState<PreMarketAlert[]>([]);
   const [show, setShow] = useState(false);
-  const [hasGeneratedToday, setHasGeneratedToday] = useState(false);
+  const hasGeneratedTodayRef = useRef(false);
 
   const generateBrief = useCallback(() => {
     const realHoldings = holdings.filter((s) => !s.isPlaceholder);
@@ -162,7 +162,7 @@ export function PreMarketBrief({ holdings, positions }: PreMarketBriefProps) {
 
     const timeout = setTimeout(() => {
       generateBrief();
-      setHasGeneratedToday(true);
+      hasGeneratedTodayRef.current = true;
     }, scheduleNext());
 
     return () => clearTimeout(timeout);
@@ -173,11 +173,14 @@ export function PreMarketBrief({ holdings, positions }: PreMarketBriefProps) {
     const now = new Date();
     const hour = now.getHours();
     const minute = now.getMinutes();
-    if ((hour === 8 || (hour === 9 && minute < 30)) && !hasGeneratedToday) {
-      generateBrief();
-      setHasGeneratedToday(true);
+    if ((hour === 8 || (hour === 9 && minute < 30)) && !hasGeneratedTodayRef.current) {
+      const timeout = setTimeout(() => {
+        generateBrief();
+        hasGeneratedTodayRef.current = true;
+      }, 0);
+      return () => clearTimeout(timeout);
     }
-  }, [generateBrief, hasGeneratedToday]);
+  }, [generateBrief]);
 
   if (!show) return null;
 

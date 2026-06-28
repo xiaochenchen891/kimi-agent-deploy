@@ -212,10 +212,11 @@ function mergeThresholds(base: TechnicalThresholds, override: Partial<TechnicalT
   const result: TechnicalThresholds = { ...base };
   for (const key of Object.keys(override) as Array<keyof TechnicalThresholds>) {
     const val = override[key];
-    if (val && typeof val === "object") {
-      result[key] = { ...base[key], ...val } as any;
-    } else if (typeof val === "number") {
-      (result as any)[key] = val;
+    if (val === undefined) continue;
+    if (typeof val === "object") {
+      result[key] = { ...base[key], ...val } as never;
+    } else {
+      (result as unknown as Record<keyof TechnicalThresholds, number>)[key] = val;
     }
   }
   return result;

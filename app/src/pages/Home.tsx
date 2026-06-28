@@ -171,12 +171,35 @@ function getStockActionHint(decision?: DecisionOutput | null): ActionHint {
   return map[decision.finalAction];
 }
 
+interface MarketSentimentContext {
+  topGainers: unknown[];
+  topLosers: unknown[];
+  focusSectors: unknown[];
+  stockIndustry?: string;
+  stockSectorContext?: unknown;
+  sectorDistribution?: unknown;
+  limitUpStats?: unknown;
+  ultraLimitUpList?: unknown;
+  usStockConcepts?: unknown[];
+  compositeScore?: number;
+  compositeSignal?: string;
+  marketStress?: unknown;
+}
+
+interface NewsSentimentContext {
+  announcements: unknown[];
+  majorNews: unknown[];
+  hotNews: unknown[];
+  topicNews?: unknown[];
+  forumPosts?: unknown[];
+}
+
 interface DecisionInputContext {
   selectedTicker: string;
   priceHistory: Record<string, number[]>;
   volumeHistory: Record<string, number[]>;
-  marketSentiment?: any;
-  newsSentiment?: { announcements: any[]; majorNews: any[]; hotNews: any[]; topicNews?: any[]; forumPosts?: any[] };
+  marketSentiment?: MarketSentimentContext;
+  newsSentiment?: NewsSentimentContext;
   fundamentalData?: { analysis?: { score: number; growthScore: number; qualityScore: number; valueScore: number; evidence: string[] } };
   trendResearchScores?: Record<string, { techScore: number; trend: "up" | "down" | "sideways" }>;
   userPcts: number[];
@@ -184,11 +207,53 @@ interface DecisionInputContext {
   currentDate: Date;
 }
 
+interface DecisionInput {
+  ticker: string;
+  name: string;
+  sector?: string;
+  prices: number[];
+  volumes: number[];
+  close: number;
+  rsi: number;
+  macd: number;
+  macdDea?: number;
+  macdHist?: number;
+  macdCross?: "golden" | "dead" | "none";
+  kdjK?: number;
+  kdjD?: number;
+  kdjJ?: number;
+  kdjCross?: "golden" | "dead" | "none";
+  obv?: number;
+  obvMa5?: number;
+  obvMa10?: number;
+  pdi?: number;
+  mdi?: number;
+  adx?: number;
+  ma5: number;
+  ma10: number;
+  ma20: number;
+  volRatio: number;
+  ret1d: number;
+  ret5d: number;
+  bbPos: number;
+  bias5: number;
+  userPositionPct: number;
+  style: InvestmentStyle;
+  trendResearchTechScore?: number;
+  marketContext?: MarketSentimentContext & { compositeScore?: number; compositeSignal?: string };
+  newsContext?: NewsSentimentContext;
+  fundamentalAnalysis?: { score: number; growthScore: number; qualityScore: number; valueScore: number; evidence: string[] };
+  riskContext?: Record<string, unknown>;
+  dataAvailability: { sentiment: boolean; fundamental: boolean };
+  dataQuality: ReturnType<typeof checkDataQuality>;
+  marketStress?: unknown;
+}
+
 function buildSingleDecisionInput(
   stock: Stock,
   idx: number,
   ctx: DecisionInputContext
-): any | null {
+): DecisionInput | null {
   const rawPrices = ctx.priceHistory[stock.ticker] || [];
   const rawVols = ctx.volumeHistory[stock.ticker] || [];
   if (rawPrices.length < 30 || rawVols.length < 30) return null;
@@ -259,16 +324,16 @@ function buildSingleDecisionInput(
     macdDea: stock.macdDea,
     macdHist: stock.macdHist,
     macdCross: stock.macdCross,
-    kdjK: stock.kdjK,
-    kdjD: stock.kdjD,
-    kdjJ: stock.kdjJ,
+    kdjK: stock.kdjK ?? undefined,
+    kdjD: stock.kdjD ?? undefined,
+    kdjJ: stock.kdjJ ?? undefined,
     kdjCross: stock.kdjCross,
     obv: stock.obv,
     obvMa5: stock.obvMa5,
     obvMa10: stock.obvMa10,
-    pdi: stock.pdi,
-    mdi: stock.mdi,
-    adx: stock.adx,
+    pdi: stock.pdi ?? undefined,
+    mdi: stock.mdi ?? undefined,
+    adx: stock.adx ?? undefined,
     ma5: stock.ma5,
     ma10: stock.ma10,
     ma20: stock.ma20,
@@ -429,7 +494,7 @@ export default function Home() {
   useEffect(() => {
     setUserItem(userId, "focus_keywords", JSON.stringify(focusKeywords));
     setKwInput(focusKeywords.join(","));
-  }, [focusKeywords]);
+  }, [focusKeywords, userId]);
   const commitKeywords = useCallback(() => {
     const parsed = kwInput.split(",").map((s) => s.trim()).filter(Boolean);
     setFocusKeywords(parsed);
@@ -590,7 +655,7 @@ export default function Home() {
         return pct !== undefined ? clampUserPct(pct) : 0;
       });
     });
-  }, [dbStocks]);
+  }, [dbStocks, stockData]);
 
   // 自动补全股票行业/板块信息，避免 sector 硬编码为“自定义”
   const { data: stockBasics } = trpc.stock.getStockBasics.useQuery(
@@ -619,7 +684,7 @@ export default function Home() {
         }
       });
     }
-  }, [stockBasics]);
+  }, [stockBasics, stockData, syncStockToDb]);
 
   // 用真实日线历史数据覆盖 priceHistory / volumeHistory，保证指标基于真实行情
   useEffect(() => {
@@ -687,7 +752,7 @@ export default function Home() {
     } catch {
       /* ignore */
     }
-  }, [selectedTicker]);
+  }, [selectedTicker, userId]);
 
 
   const addStock = () => {
@@ -710,12 +775,12 @@ export default function Home() {
   };
 
   // Persist price history
-  useEffect(() => { try { setUserItem(userId, "price_history", JSON.stringify(priceHistory)); } catch { /* */ } }, [priceHistory]);
-  useEffect(() => { try { setUserItem(userId, "volume_history", JSON.stringify(volumeHistory)); } catch { /* */ } }, [volumeHistory]);
-  useEffect(() => { try { setUserItem(userId, "high_history", JSON.stringify(highHistory)); } catch { /* */ } }, [highHistory]);
-  useEffect(() => { try { setUserItem(userId, "low_history", JSON.stringify(lowHistory)); } catch { /* */ } }, [lowHistory]);
-  useEffect(() => { try { setUserItem(userId, "date_history", JSON.stringify(dateHistory)); } catch { /* */ } }, [dateHistory]);
-  useEffect(() => { try { setUserItem(userId, "stock_data", JSON.stringify(stockData)); } catch { /* */ } }, [stockData]);
+  useEffect(() => { try { setUserItem(userId, "price_history", JSON.stringify(priceHistory)); } catch { /* */ } }, [priceHistory, userId]);
+  useEffect(() => { try { setUserItem(userId, "volume_history", JSON.stringify(volumeHistory)); } catch { /* */ } }, [volumeHistory, userId]);
+  useEffect(() => { try { setUserItem(userId, "high_history", JSON.stringify(highHistory)); } catch { /* */ } }, [highHistory, userId]);
+  useEffect(() => { try { setUserItem(userId, "low_history", JSON.stringify(lowHistory)); } catch { /* */ } }, [lowHistory, userId]);
+  useEffect(() => { try { setUserItem(userId, "date_history", JSON.stringify(dateHistory)); } catch { /* */ } }, [dateHistory, userId]);
+  useEffect(() => { try { setUserItem(userId, "stock_data", JSON.stringify(stockData)); } catch { /* */ } }, [stockData, userId]);
 
   // Update document title with current date for sharing
   useEffect(() => {
@@ -730,7 +795,7 @@ export default function Home() {
     if ("Notification" in window && Notification.permission === "default") {
       Notification.requestPermission().catch(() => { /* ignore */ });
     }
-  }, []);
+  }, [userId]);
 
   // === Position storage ===
   const [userPcts, setUserPcts] = useState<number[]>(() => {
@@ -912,7 +977,7 @@ export default function Home() {
         }
       }
     } catch { /* ignore */ }
-  }, []);
+  }, [userId]);
 
   const handleSlider = useCallback((i: number, v: number[]) => {
     setUserPcts((prev: number[]) => { const n = [...prev]; n[i] = clampUserPct(v[0]); return n; });
@@ -1004,7 +1069,7 @@ export default function Home() {
       }
       return result;
     });
-  }, [stockData, riskAppetites, priceHistory, volumeHistory, highHistory, lowHistory, realtimeData, currentDate]);
+  }, [stockData, riskAppetites, priceHistory, volumeHistory, highHistory, lowHistory, realtimeData]);
 
   // Keep a valid stock selected after refresh; auto-select the first real stock
   // if nothing is selected or the saved one no longer exists.
@@ -1015,7 +1080,7 @@ export default function Home() {
       const first = displayStocks.find((s) => !s.isPlaceholder);
       setSelectedTicker(first?.ticker ?? null);
     }
-  }, [displayStocks]);
+  }, [displayStocks, selectedTicker]);
 
   // 用纯历史日线重新计算选中股票的指标，不跟随实时行情变化，避免投资决策查询 key 每次实时轮询都变导致永远 loading
   const stableSelectedStock = useMemo(() => {
@@ -1078,7 +1143,7 @@ export default function Home() {
       totalUser,
       currentDate,
     };
-    const inputs: any[] = [];
+    const inputs: DecisionInput[] = [];
     stableDisplayStocks.forEach((s, i) => {
       if (s.isPlaceholder) return;
       const input = buildSingleDecisionInput(s, i, ctx);
@@ -1106,7 +1171,7 @@ export default function Home() {
     isFetching: stockDecisionsLoading,
     error: stockDecisionsError,
   } = trpc.ai.analyzeStockDecisions.useQuery(
-    debouncedDecisionsInput ?? [],
+    (debouncedDecisionsInput ?? []) as unknown as Parameters<typeof trpc.ai.analyzeStockDecisions.useQuery>[0],
     {
       enabled: !!debouncedDecisionsInput && debouncedDecisionsInput.length > 0,
       retry: 2,
@@ -1138,7 +1203,7 @@ export default function Home() {
     }
   }, [interpretationRequested, selectedStockDecision, generateInterpretation]);
 
-  const fetchRealtime = async () => {
+  const fetchRealtime = useCallback(async () => {
     // Sync date to today before fetching
     const today = getRealToday();
     const todayStr = formatDate(today);
@@ -1176,18 +1241,17 @@ export default function Home() {
     } else {
       console.log("API无数据");
     }
-  };
+  }, [userId, selectedTicker, refetchDailyHistory, refetchMarketSentiment, refetchNewsSentiment, refetchFundamental, refetchRealtimeQuotes]);
 
   // Auto-fetch realtime when switching to detail tab
   useEffect(() => {
     if (activeTab === "detail" && Object.keys(realtimeData).length === 0) {
       fetchRealtime();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab]);
+  }, [activeTab, fetchRealtime, realtimeData]);
 
   // Persist all state changes
-  useEffect(() => { try { setUserItem(userId, "current_date", formatDate(currentDate)); } catch { /* */ } }, [currentDate]);
+  useEffect(() => { try { setUserItem(userId, "current_date", formatDate(currentDate)); } catch { /* */ } }, [currentDate, userId]);
 
 
 

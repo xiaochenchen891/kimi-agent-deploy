@@ -36,6 +36,8 @@ export interface MarketConfig {
   usConceptLeaders: UsConceptLeader[];
   /** 市场综合分映射规则（按顺序匹配） */
   marketScoreRules: MarketScoreRule[];
+  /** 无规则匹配时的默认市场综合分 */
+  defaultMarketScore: number;
 }
 
 export const DEFAULT_MARKET_CONFIG: MarketConfig = {
@@ -60,12 +62,31 @@ export const DEFAULT_MARKET_CONFIG: MarketConfig = {
     { symbol: "sgml", label: "锂矿/锂电", name: "Sigma Lithium" },
   ],
   marketScoreRules: [
+    // 极端强势：涨停极多且跌停极少
     { limitUpGt: 100, limitDownLt: 10, score: 85 },
+    // 强势：涨停较多且跌停少
     { limitUpGt: 50, limitDownLt: 20, score: 70 },
+    // 偏强：涨停/上涨家数明显占优
     { limitUpGt: 20, limitDownLt: 30, score: 60 },
+    // 高涨停 + 中等跌停（如 60/30 的真实行情）
+    { limitUpGt: 50, limitDownLt: 50, score: 55 },
+    // 低涨停/上涨 + 跌停极少
+    { limitUpGt: 0, limitDownLt: 10, score: 55 },
+    // 中性偏多：涨跌家数均 moderate
+    { limitUpGt: 20, limitDownLt: 50, score: 50 },
+    // 中性平衡：涨跌家数都在 10~50 之间
+    { limitUpGt: 10, limitDownGt: 10, limitUpLt: 50, limitDownLt: 50, score: 45 },
+    // 低跌停 + 涨停极少
+    { limitDownGt: 0, limitUpLt: 10, score: 45 },
+    // 偏弱：跌停较多
+    { limitDownGt: 20, limitUpLt: 50, score: 30 },
+    // 弱势：跌停很多且涨停少
     { limitDownGt: 50, limitUpLt: 20, score: 20 },
+    // 极端弱势：跌停极多且涨停极少
     { limitDownGt: 100, limitUpLt: 10, score: 10 },
   ],
+  // 无规则匹配时的默认市场综合分（避免在正常但温和的交易日返回 null）
+  defaultMarketScore: 50,
 };
 
 let configuredMarketConfig: MarketConfig = DEFAULT_MARKET_CONFIG;

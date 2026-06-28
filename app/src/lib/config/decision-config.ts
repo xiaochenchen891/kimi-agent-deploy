@@ -62,7 +62,7 @@ export function getAdaptiveDecisionWeights(
   style?: InvestmentStyle,
   base?: DecisionWeights,
 ): DecisionWeights {
-  let weights = style && STYLE_BASE_WEIGHTS[style]
+  const weights = style && STYLE_BASE_WEIGHTS[style]
     ? { ...STYLE_BASE_WEIGHTS[style] }
     : base
     ? { ...base }

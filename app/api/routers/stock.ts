@@ -1289,7 +1289,7 @@ export async function fetchTushareCITICHoldings(tradeDate: string): Promise<Futu
 // 辅助函数
 // ============================================================
 
-function calcMarketScore(limitUpCount: number, limitDownCount: number): number | null {
+function calcMarketScore(limitUpCount: number, limitDownCount: number): number {
   for (const rule of marketConfig.marketScoreRules) {
     const upOk = rule.limitUpGt === undefined || limitUpCount > rule.limitUpGt;
     const upLowOk = rule.limitUpLt === undefined || limitUpCount < rule.limitUpLt;
@@ -1299,7 +1299,7 @@ function calcMarketScore(limitUpCount: number, limitDownCount: number): number |
       return rule.score;
     }
   }
-  return null;
+  return marketConfig.defaultMarketScore;
 }
 
 // ============================================================
