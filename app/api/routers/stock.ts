@@ -458,9 +458,11 @@ async function fetchRealtimeSectorRanking(fs: string): Promise<{ topGainers: Sec
     const byPct = [...sectors].sort((a, b) => b.pctChg - a.pctChg);
     byPct.forEach((s, i) => (s.rank = i + 1));
 
+    // 持仓关联板块需要覆盖更多概念，仅取 TOP10 涨跌往往匹配不到用户持仓
+    const limit = fs.includes("t:3") ? 200 : 10;
     return {
-      topGainers: byPct.slice(0, 10),
-      topLosers: byPct.slice(-10).reverse(),
+      topGainers: byPct.slice(0, limit),
+      topLosers: byPct.slice(-limit).reverse(),
     };
   } catch (e: any) {
     console.warn(`[eastmoney realtime sector] ${fs} 失败:`, e.message);
@@ -487,19 +489,20 @@ export async function getRealtimeConceptRanking(): Promise<{ topGainers: SectorI
 }
 
 // 行业 -> 关联概念关键词映射（用于展示持仓相关主题板块）
+// 关键词同时覆盖同花顺概念和东方财富概念命名习惯
 const INDUSTRY_TO_SECTOR_KEYWORDS: Record<string, string[]> = {
-  "能源金属": ["锂", "钴", "镍", "稀土", "盐湖提锂", "动力电池回收"],
-  "有色金属": ["锂", "钴", "镍", "稀土", "有色", "钨", "钼"],
-  "电池": ["锂电池", "固态电池", "动力电池", "钠离子电池", "储能"],
-  "通信设备": ["CPO", "光芯片", "光模块", "光通信", "光互连", "算力", "6G", "卫星通信", "卫星导航", "射频"],
-  "消费电子": ["消费电子", "无线充电", "智能音箱", "AI手机", "智能穿戴"],
-  "电子": ["消费电子", "射频", "6G", "卫星通信", "卫星导航", "PCB", "半导体", "芯片", "CPO", "光芯片"],
-  "半导体": ["光芯片", "CPO", "半导体", "算力芯片", "Chiplet", "存储芯片"],
-  "计算机": ["算力", "AI算力", "数据中心", "云计算", "边缘计算"],
-  "国防军工": ["卫星通信", "卫星导航", "6G", "军工信息化", "商业航天"],
-  "汽车": ["智能汽车", "无人驾驶", "车联网", "新能源汽车", "一体化压铸"],
+  "能源金属": ["锂", "钴", "镍", "稀土", "盐湖提锂", "动力电池回收", "锂电池", "固态电池", "动力电池", "钠离子电池", "能源金属", "小金属"],
+  "有色金属": ["锂", "钴", "镍", "稀土", "有色", "钨", "钼", "小金属", "能源金属"],
+  "电池": ["锂电池", "固态电池", "动力电池", "钠离子电池", "储能", "能源金属"],
+  "通信设备": ["CPO", "光芯片", "光模块", "光通信", "光互连", "算力", "算力概念", "6G", "卫星通信", "卫星导航", "射频", "通信设备", "消费电子"],
+  "消费电子": ["消费电子", "无线充电", "智能音箱", "AI手机", "智能穿戴", "通信设备", "元器件"],
+  "电子": ["消费电子", "射频", "6G", "卫星通信", "卫星导航", "PCB", "半导体", "芯片", "CPO", "光芯片", "光通信", "通信设备", "元器件"],
+  "半导体": ["光芯片", "CPO", "半导体", "算力芯片", "Chiplet", "存储芯片", "芯片", "集成电路"],
+  "计算机": ["算力", "算力概念", "AI算力", "数据中心", "云计算", "边缘计算"],
+  "国防军工": ["卫星通信", "卫星导航", "6G", "军工信息化", "商业航天", "军工"],
+  "汽车": ["智能汽车", "无人驾驶", "车联网", "新能源汽车", "一体化压铸", "汽车整车", "汽车零部件"],
   "电力": ["电力", "虚拟电厂", "绿电", "储能"],
-  "医药": ["创新药", "CXO", "医疗器械", "中药", "减肥药"],
+  "医药": ["创新药", "CXO", "医疗器械", "中药", "减肥药", "生物制品", "化学制药"],
   "化工": ["氟化工", "磷化工", "锂电池", "固态电池"],
   "机械设备": ["机器人", "工业母机", "智能制造", "风电设备", "光伏设备"],
   "传媒": ["短剧游戏", "文化传媒", "AI应用", "多模态AI"],
@@ -515,13 +518,13 @@ function getSectorKeywordsForStock(basic?: { name: string; industry: string }): 
   // 根据股票名称补充关键词
   const name = basic.name;
   if (name.includes("锂") || name.includes("赣锋") || name.includes("天齐") || name.includes("融捷")) {
-    ["锂", "锂电池", "盐湖提锂"].forEach((k) => keywords.add(k));
+    ["锂", "锂电池", "盐湖提锂", "固态电池", "动力电池", "能源金属", "小金属"].forEach((k) => keywords.add(k));
   }
   if (name.includes("光") || name.includes("仕佳") || name.includes("源杰") || name.includes("新易盛") || name.includes("中际")) {
-    ["光芯片", "CPO", "光模块", "光通信", "光互连", "算力"].forEach((k) => keywords.add(k));
+    ["光芯片", "CPO", "光模块", "光通信", "光互连", "算力", "算力概念"].forEach((k) => keywords.add(k));
   }
   if (name.includes("通信") || name.includes("信维") || name.includes("射频")) {
-    ["射频", "6G", "卫星通信", "卫星导航", "消费电子"].forEach((k) => keywords.add(k));
+    ["射频", "6G", "卫星通信", "卫星导航", "消费电子", "通信设备"].forEach((k) => keywords.add(k));
   }
   return Array.from(keywords);
 }
@@ -1492,21 +1495,19 @@ export const stockRouter = createRouter({
           marketDataStatus = "no_data";
         }
 
-        // 2. 市场面：实时概念板块排名（仅交易时段请求 Eastmoney，失败则回退 Tushare EOD）
+          // 2. 市场面：实时概念板块排名（优先 Eastmoney，失败则回退 Tushare EOD）
         let realtimeConceptRanking: { topGainers: SectorInfo[]; topLosers: SectorInfo[] } | null = null;
-        if (marketOpen) {
-          try {
-            realtimeConceptRanking = await getRealtimeConceptRanking();
-            if (realtimeConceptRanking.topGainers.length > 0 || realtimeConceptRanking.topLosers.length > 0) {
-              topGainers = realtimeConceptRanking.topGainers;
-              topLosers = realtimeConceptRanking.topLosers;
-              strongSectors = topGainers.map(s => s.name);
-              weakSectors = topLosers.map(s => s.name);
-              sectorRealtime = true;
-            }
-          } catch (e: any) {
-            console.warn("[market] 实时概念板块获取失败:", e.message);
+        try {
+          realtimeConceptRanking = await getRealtimeConceptRanking();
+          if (realtimeConceptRanking.topGainers.length > 0 || realtimeConceptRanking.topLosers.length > 0) {
+            topGainers = realtimeConceptRanking.topGainers;
+            topLosers = realtimeConceptRanking.topLosers;
+            strongSectors = topGainers.map(s => s.name);
+            weakSectors = topLosers.map(s => s.name);
+            sectorRealtime = true;
           }
+        } catch (e: any) {
+          console.warn("[market] 实时概念板块获取失败:", e.message);
         }
 
         if (!sectorRealtime) {
@@ -1523,19 +1524,13 @@ export const stockRouter = createRouter({
           }
         }
 
-        // 2.1 市场面：真实行业板块排名（仅交易时段请求 Eastmoney，失败则回退 Tushare EOD）
+        // 2.1 市场面：真实行业板块排名（优先 Eastmoney，失败则回退 Tushare EOD）
         try {
-          if (marketOpen) {
-            const realtimeIndustry = await getRealtimeIndustryRanking();
-            if (realtimeIndustry.topGainers.length > 0 || realtimeIndustry.topLosers.length > 0) {
-              industryTopGainers = realtimeIndustry.topGainers;
-              industryTopLosers = realtimeIndustry.topLosers;
-              sectorRealtime = true;
-            } else {
-              const industryRanking = await getIndustryRanking(lastTradeDate);
-              industryTopGainers = industryRanking.topGainers;
-              industryTopLosers = industryRanking.topLosers;
-            }
+          const realtimeIndustry = await getRealtimeIndustryRanking();
+          if (realtimeIndustry.topGainers.length > 0 || realtimeIndustry.topLosers.length > 0) {
+            industryTopGainers = realtimeIndustry.topGainers;
+            industryTopLosers = realtimeIndustry.topLosers;
+            sectorRealtime = true;
           } else {
             const industryRanking = await getIndustryRanking(lastTradeDate);
             industryTopGainers = industryRanking.topGainers;
@@ -1552,11 +1547,11 @@ export const stockRouter = createRouter({
           }
         }
 
-        // 2.2 市场面：持仓股票关联板块（仅交易时段使用实时概念数据）
+        // 2.2 市场面：持仓股票关联板块（优先使用实时概念数据）
         if (input.holdings && input.holdings.length > 0) {
           try {
             const basicMap = await getStockBasicMap();
-            if (marketOpen && realtimeConceptRanking && (realtimeConceptRanking.topGainers.length > 0 || realtimeConceptRanking.topLosers.length > 0)) {
+            if (realtimeConceptRanking && (realtimeConceptRanking.topGainers.length > 0 || realtimeConceptRanking.topLosers.length > 0)) {
               const allRealtimeSectors = [
                 ...realtimeConceptRanking.topGainers,
                 ...realtimeConceptRanking.topLosers,
@@ -1697,6 +1692,7 @@ export const stockRouter = createRouter({
         marketDataStatus,
         marketStress,
         sectorRealtime,
+        marketOpen,
         updatedAt: new Date().toISOString(),
       };
       marketSentimentCache.set(cacheKey, { data: result, expiresAt: Date.now() + MARKET_SENTIMENT_TTL });

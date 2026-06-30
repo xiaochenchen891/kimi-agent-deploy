@@ -39,6 +39,7 @@ export interface MarketSentimentData {
   relatedSectors?: RelatedSectorItem[];
   marketDataStatus?: "ok" | "no_data" | "quota_exhausted" | "no_matching_rule";
   sectorRealtime?: boolean;
+  marketOpen?: boolean;
 }
 
 interface Props {
@@ -87,7 +88,7 @@ function SectorRankingList({ title, icon, items, emptyText, colorClass, valueCla
   );
 }
 
-function SectorRankingBanner({ topGainers, topLosers, realtime }: { topGainers?: SectorRankItem[]; topLosers?: SectorRankItem[]; realtime?: boolean }) {
+function SectorRankingBanner({ topGainers, topLosers, realtime, marketOpen }: { topGainers?: SectorRankItem[]; topLosers?: SectorRankItem[]; realtime?: boolean; marketOpen?: boolean }) {
   const hasData = (topGainers && topGainers.length > 0) || (topLosers && topLosers.length > 0);
   if (!hasData) return null;
 
@@ -99,7 +100,11 @@ function SectorRankingBanner({ topGainers, topLosers, realtime }: { topGainers?:
       <div className="flex items-center justify-between mb-2">
         <div className="text-xs font-medium text-slate-500">行业板块涨跌榜</div>
         {realtime ? (
-          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-100">🟢 实时</span>
+          marketOpen ? (
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-100">🟢 实时</span>
+          ) : (
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-600 border border-blue-100">🔵 当日</span>
+          )
         ) : (
           <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200">⏸ 收盘</span>
         )}
@@ -244,6 +249,7 @@ export function MarketSentimentPanel({ marketSentiment }: Props) {
         topGainers={marketSentiment?.industryTopGainers}
         topLosers={marketSentiment?.industryTopLosers}
         realtime={marketSentiment?.sectorRealtime}
+        marketOpen={marketSentiment?.marketOpen}
       />
       <RelatedSectorsBanner relatedSectors={marketSentiment?.relatedSectors} />
       <Collapsible open={open} onOpenChange={setOpen} className="w-full">
