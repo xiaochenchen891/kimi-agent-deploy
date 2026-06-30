@@ -137,6 +137,15 @@ app.use("/api/trpc/*", async (c) => {
     return c.json({ error: "Internal Server Error" }, 500);
   }
 });
+app.post("/api/log-error", async (c) => {
+  try {
+    const body = await c.req.json();
+    console.error("[frontend-error]", JSON.stringify(body));
+  } catch (e) {
+    console.error("[frontend-error] failed to parse body", e);
+  }
+  return c.json({ ok: true });
+});
 app.all("/api/*", (c) => c.json({ error: "Not Found" }, 404));
 
 export default app;

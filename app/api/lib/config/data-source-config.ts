@@ -36,6 +36,7 @@ export interface DataSourceConfig {
     reportArticleUrl: (infoCode: string) => string;
     orgSurveyUrl: (code: string, pageSize: number) => string;
     noticeDetailUrl: (code: string, noticeId: string) => string;
+    sectorRankingUrl: (fs: string, fid: string, fields: string, pz?: number) => string;
     referer: string;
     userAgent: string;
     timeoutMs: number;
@@ -133,6 +134,8 @@ export const DEFAULT_DATA_SOURCE_CONFIG: DataSourceConfig = {
       `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ORG_SURVEY&columns=ALL&filter=(SECURITY_CODE="${code}")&pageNumber=1&pageSize=${pageSize}&sortColumns=NOTICE_DATE&sortTypes=-1`,
     noticeDetailUrl: (code: string, noticeId: string) =>
       `https://data.eastmoney.com/notices/detail/${code}/${noticeId}.html`,
+    sectorRankingUrl: (fs: string, fid: string, fields: string, pz = 500) =>
+      `https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=${pz}&po=1&np=1&fltt=2&invt=2&fid=${fid}&fs=${encodeURIComponent(fs)}&fields=${fields}`,
     referer: "https://data.eastmoney.com/",
     userAgent: "Mozilla/5.0",
     timeoutMs: 8000,

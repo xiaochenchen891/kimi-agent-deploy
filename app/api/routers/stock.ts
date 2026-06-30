@@ -11,7 +11,7 @@ import { analyzeFundamental } from "../lib/analyzers/fundamental";
 import { getMarketConfig } from "../lib/config/market-config";
 import { getDataSourceConfig } from "../lib/config/data-source-config";
 import { callTushare } from "../lib/tushare";
-import { getRecentTradeDates, getLastTradeDate } from "../lib/trade-calendar";
+import { getRecentTradeDates, getLastTradeDate, getTradeCalendar } from "../lib/trade-calendar";
 import { getLimitUpDownCounts } from "../lib/market-data-cache";
 import { fetchDailyBarsStrict, fetchMarketContextStrict, fetchFundamentalData } from "../lib/trend-research/fetcher";
 import { computeTechTrendScore, computeCompositeScore, trendFromScore, suggestionFromScore } from "../lib/trend-research/compute";
@@ -55,6 +55,20 @@ function getMarketSentimentCacheKey(tradeDate: string, ticker?: string) {
 
 function fmtDate(d: Date): string {
   return d.toISOString().slice(0, 10).replace(/-/g, "");
+}
+
+// 判断当前是否处于 A 股交易时段（仅用于决定是否请求实时行情）
+// 注意：容器内 Node 默认 UTC，需先转换到北京时间（UTC+8）再判断。
+function isMarketOpenNow(tradeDates: string[]): boolean {
+  const now = new Date();
+  const cst = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+  const day = cst.getUTCDay();
+  if (day === 0 || day === 6) return false;
+  const dateStr = cst.toISOString().slice(0, 10).replace(/-/g, "");
+  if (!tradeDates.includes(dateStr)) return false;
+  const time = cst.getUTCHours() * 60 + cst.getUTCMinutes();
+  // 9:30-11:30, 13:00-15:00
+  return (time >= 570 && time <= 690) || (time >= 780 && time <= 900);
 }
 
 // 从最近 10 个交易日中，找到已经有 Tushare 指数日线数据（000001.SH）的最新日期
@@ -389,6 +403,89 @@ async function getIndustryRankingImpl(tradeDate: string): Promise<{ topGainers: 
   }
 }
 
+// ============================================================
+// 实时板块排名（Eastmoney）
+// ============================================================
+
+const realtimeSectorRankingCache = new Map<string, { data: { topGainers: SectorInfo[]; topLosers: SectorInfo[] }; expiresAt: number }>();
+const REALTIME_SECTOR_TTL_MS = 30 * 1000;
+
+interface EastmoneySectorResponse {
+  rc?: number;
+  data?: {
+    total?: number;
+    diff?: Array<{
+      f12?: string;
+      f14?: string;
+      f2?: number;
+      f3?: number;
+      f4?: number;
+      f20?: number;
+      f104?: number;
+      f105?: number;
+    }>;
+  };
+}
+
+async function fetchRealtimeSectorRanking(fs: string): Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }> {
+  const empty = { topGainers: [] as SectorInfo[], topLosers: [] as SectorInfo[] };
+  const em = dataSourceConfig.eastmoney;
+  const url = em.sectorRankingUrl(fs, "f3", "f12,f14,f2,f3,f4,f20,f104,f105", 500);
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), em.timeoutMs);
+    const res = await fetch(url, {
+      headers: { "User-Agent": em.userAgent, Referer: em.referer },
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = (await res.json()) as EastmoneySectorResponse;
+    const diff = json?.data?.diff || [];
+
+    if (diff.length === 0) return empty;
+
+    const sectors: SectorInfo[] = diff.map((item) => ({
+      code: String(item.f12 || ""),
+      name: String(item.f14 || ""),
+      pctChg: Number(item.f3) || 0,
+      rank: 0,
+      upNums: Number(item.f104) || 0,
+    }));
+
+    const byPct = [...sectors].sort((a, b) => b.pctChg - a.pctChg);
+    byPct.forEach((s, i) => (s.rank = i + 1));
+
+    return {
+      topGainers: byPct.slice(0, 10),
+      topLosers: byPct.slice(-10).reverse(),
+    };
+  } catch (e: any) {
+    console.warn(`[eastmoney realtime sector] ${fs} 失败:`, e.message);
+    return empty;
+  }
+}
+
+async function getRealtimeSectorRanking(type: string, fs: string): Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }> {
+  const cached = realtimeSectorRankingCache.get(type);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+  const data = await fetchRealtimeSectorRanking(fs);
+  realtimeSectorRankingCache.set(type, { data, expiresAt: Date.now() + REALTIME_SECTOR_TTL_MS });
+  return data;
+}
+
+export async function getRealtimeIndustryRanking(): Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }> {
+  return getRealtimeSectorRanking("industry", "m:90+t:2");
+}
+
+export async function getRealtimeConceptRanking(): Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }> {
+  return getRealtimeSectorRanking("concept", "m:90+t:3");
+}
+
 // 行业 -> 关联概念关键词映射（用于展示持仓相关主题板块）
 const INDUSTRY_TO_SECTOR_KEYWORDS: Record<string, string[]> = {
   "能源金属": ["锂", "钴", "镍", "稀土", "盐湖提锂", "动力电池回收"],
@@ -435,6 +532,25 @@ export interface RelatedSectorInfo {
   sectors: SectorInfo[];
 }
 
+function buildRelatedSectors(tickers: string[], allSectors: SectorInfo[], basicMap: Map<string, { name: string; industry: string }>): RelatedSectorInfo[] {
+  return tickers.map((ticker) => {
+    const tsCode = normalizeTicker(ticker);
+    const basic = basicMap.get(tsCode);
+    const keywords = getSectorKeywordsForStock(basic);
+    const matched = keywords.length > 0
+      ? allSectors
+          .filter((s) => keywords.some((k) => s.name.includes(k)))
+          .sort((a, b) => b.pctChg - a.pctChg)
+          .slice(0, 8)
+      : [];
+    return {
+      ticker,
+      name: basic?.name || ticker,
+      sectors: matched,
+    };
+  });
+}
+
 // 🆕 获取持仓股票关联的概念板块涨跌幅
 export async function getRelatedSectors(tradeDate: string, tickers: string[]): Promise<RelatedSectorInfo[]> {
   if (!tickers || tickers.length === 0) return [];
@@ -443,24 +559,7 @@ export async function getRelatedSectors(tradeDate: string, tickers: string[]): P
       getSectorRanking(tradeDate),
       getStockBasicMap(),
     ]);
-    const allSectors = ranking.sectors;
-
-    return tickers.map((ticker) => {
-      const tsCode = normalizeTicker(ticker);
-      const basic = basicMap.get(tsCode);
-      const keywords = getSectorKeywordsForStock(basic);
-      const matched = keywords.length > 0
-        ? allSectors
-            .filter((s) => keywords.some((k) => s.name.includes(k)))
-            .sort((a, b) => b.pctChg - a.pctChg)
-            .slice(0, 8)
-        : [];
-      return {
-        ticker,
-        name: basic?.name || ticker,
-        sectors: matched,
-      };
-    });
+    return buildRelatedSectors(tickers, ranking.sectors, basicMap);
   } catch (e: any) {
     console.warn(`[relatedSectors] ${tradeDate} 失败:`, e.message);
     return [];
@@ -1336,9 +1435,12 @@ export const stockRouter = createRouter({
     }))
     .query(async ({ input }) => {
       const lastTradeDate = await getLatestTradeDateWithData();
+      const tradeDates = await getTradeCalendar(30);
+      const marketOpen = isMarketOpenNow(tradeDates);
       const keywordKey = (input.focusKeywords || []).join(",");
       const holdingsKey = [...(input.holdings || [])].sort().join(",");
-      const cacheKey = getMarketSentimentCacheKey(lastTradeDate, input.ticker) + `:${keywordKey}:${holdingsKey}`;
+      // 交易时段切换时必须重新请求，避免开盘前缓存的收盘数据在盘中继续返回
+      const cacheKey = getMarketSentimentCacheKey(lastTradeDate, input.ticker) + `:${keywordKey}:${holdingsKey}:${marketOpen ? "rt" : "eod"}`;
       const cached = marketSentimentCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now()) {
         return cached.data;
@@ -1355,6 +1457,7 @@ export const stockRouter = createRouter({
       let topLosers: SectorInfo[] = [];
       let industryTopGainers: SectorInfo[] = [];
       let industryTopLosers: SectorInfo[] = [];
+      let sectorRealtime = false;
       let focusSectors: SectorInfo[] = [];
       let sectorDistribution: { name: string; upNums: number }[] = [];
       let limitUpStats: LimitUpStats = { total: 0, first: 0, second: 0, third: 0, fourth: 0, fifth: 0, ultra: 0 };
@@ -1389,32 +1492,79 @@ export const stockRouter = createRouter({
           marketDataStatus = "no_data";
         }
 
-        // 2. 市场面：概念板块涨幅排名 + 个股行业相对位置
-        try {
-          const ranking = await getSectorRanking(lastTradeDate, input.ticker);
-          topGainers = ranking.topGainers;
-          topLosers = ranking.topLosers;
-          strongSectors = ranking.topGainers.map(s => s.name);
-          weakSectors = ranking.topLosers.map(s => s.name);
-          stockIndustry = ranking.stockIndustry;
-          stockSectorContext = ranking.stockSectorContext;
-        } catch (e: any) {
-          console.warn("[market] 板块数据获取失败:", e.message);
+        // 2. 市场面：实时概念板块排名（仅交易时段请求 Eastmoney，失败则回退 Tushare EOD）
+        let realtimeConceptRanking: { topGainers: SectorInfo[]; topLosers: SectorInfo[] } | null = null;
+        if (marketOpen) {
+          try {
+            realtimeConceptRanking = await getRealtimeConceptRanking();
+            if (realtimeConceptRanking.topGainers.length > 0 || realtimeConceptRanking.topLosers.length > 0) {
+              topGainers = realtimeConceptRanking.topGainers;
+              topLosers = realtimeConceptRanking.topLosers;
+              strongSectors = topGainers.map(s => s.name);
+              weakSectors = topLosers.map(s => s.name);
+              sectorRealtime = true;
+            }
+          } catch (e: any) {
+            console.warn("[market] 实时概念板块获取失败:", e.message);
+          }
         }
 
-        // 2.1 市场面：真实行业板块排名（过滤概念 noise）
+        if (!sectorRealtime) {
+          try {
+            const ranking = await getSectorRanking(lastTradeDate, input.ticker);
+            topGainers = ranking.topGainers;
+            topLosers = ranking.topLosers;
+            strongSectors = ranking.topGainers.map(s => s.name);
+            weakSectors = ranking.topLosers.map(s => s.name);
+            stockIndustry = ranking.stockIndustry;
+            stockSectorContext = ranking.stockSectorContext;
+          } catch (e: any) {
+            console.warn("[market] 板块数据获取失败:", e.message);
+          }
+        }
+
+        // 2.1 市场面：真实行业板块排名（仅交易时段请求 Eastmoney，失败则回退 Tushare EOD）
         try {
-          const industryRanking = await getIndustryRanking(lastTradeDate);
-          industryTopGainers = industryRanking.topGainers;
-          industryTopLosers = industryRanking.topLosers;
+          if (marketOpen) {
+            const realtimeIndustry = await getRealtimeIndustryRanking();
+            if (realtimeIndustry.topGainers.length > 0 || realtimeIndustry.topLosers.length > 0) {
+              industryTopGainers = realtimeIndustry.topGainers;
+              industryTopLosers = realtimeIndustry.topLosers;
+              sectorRealtime = true;
+            } else {
+              const industryRanking = await getIndustryRanking(lastTradeDate);
+              industryTopGainers = industryRanking.topGainers;
+              industryTopLosers = industryRanking.topLosers;
+            }
+          } else {
+            const industryRanking = await getIndustryRanking(lastTradeDate);
+            industryTopGainers = industryRanking.topGainers;
+            industryTopLosers = industryRanking.topLosers;
+          }
         } catch (e: any) {
           console.warn("[market] 行业板块数据获取失败:", e.message);
+          try {
+            const industryRanking = await getIndustryRanking(lastTradeDate);
+            industryTopGainers = industryRanking.topGainers;
+            industryTopLosers = industryRanking.topLosers;
+          } catch (e2: any) {
+            console.warn("[market] 行业板块EOD回退也失败:", e2.message);
+          }
         }
 
-        // 2.2 市场面：持仓股票关联板块（个股 -> 主题概念映射）
+        // 2.2 市场面：持仓股票关联板块（仅交易时段使用实时概念数据）
         if (input.holdings && input.holdings.length > 0) {
           try {
-            relatedSectors = await getRelatedSectors(lastTradeDate, input.holdings);
+            const basicMap = await getStockBasicMap();
+            if (marketOpen && realtimeConceptRanking && (realtimeConceptRanking.topGainers.length > 0 || realtimeConceptRanking.topLosers.length > 0)) {
+              const allRealtimeSectors = [
+                ...realtimeConceptRanking.topGainers,
+                ...realtimeConceptRanking.topLosers,
+              ];
+              relatedSectors = buildRelatedSectors(input.holdings, allRealtimeSectors, basicMap);
+            } else {
+              relatedSectors = await getRelatedSectors(lastTradeDate, input.holdings);
+            }
           } catch (e: any) {
             console.warn("[market] 关联板块数据获取失败:", e.message);
           }
@@ -1546,6 +1696,7 @@ export const stockRouter = createRouter({
         marketScore, sentiment, source,
         marketDataStatus,
         marketStress,
+        sectorRealtime,
         updatedAt: new Date().toISOString(),
       };
       marketSentimentCache.set(cacheKey, { data: result, expiresAt: Date.now() + MARKET_SENTIMENT_TTL });

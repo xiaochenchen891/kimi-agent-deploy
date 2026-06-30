@@ -5,6 +5,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { TrendingUp, TrendingDown, Minus, AlertTriangle, Target, Zap, BarChart3, Newspaper, Building2, Sparkles, Clock, ShieldAlert, Database, Activity, ChevronDown } from "lucide-react";
 import type { DecisionOutput, DecisionFactor } from "@/types/decision";
 import { decisionPanelConfig, getScoreBgClass, getScoreColorClass } from "@/lib/config/ui-panels-config";
+import { buildConditionalAdvice } from "@/lib/advice";
 
 const ACTION_ICONS: Record<string, React.ReactNode> = {
   strong_buy: <TrendingUp className="w-4 h-4" />,
@@ -223,6 +224,14 @@ export function DecisionPanel({ decision, currentPositionPct, interpretation, is
             </Badge>
           </div>
           <div className="mt-2 text-xs font-medium">📍 触发条件：{decision.trigger}</div>
+          {(() => {
+            const hasConflict = decision.arbitration.consistencyScore < decisionPanelConfig.consistency.medium;
+            return (
+              <div className="mt-2 text-xs font-medium">
+                💡 交易计划：{buildConditionalAdvice(decision.finalAction, decision.levels, currentPositionPct ?? 0, hasConflict)}
+              </div>
+            );
+          })()}
           {finalDiffers && (
             <div className="mt-2 text-[10px] text-slate-500">
               模型原始信号：{originalMeta.label}（目标 {decision.targetPositionPct}%），已按风控/市场压力调整为当前建议。

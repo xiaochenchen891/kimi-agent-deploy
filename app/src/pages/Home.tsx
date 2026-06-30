@@ -26,6 +26,7 @@ import { MarketSentimentPanel } from "@/components/MarketSentimentPanel";
 import { TrendResearchPanel } from "@/components/TrendResearchPanel";
 import { PreMarketBrief } from "@/components/PreMarketBrief";
 import { getEmergencyAdvice } from "@/components/decision-engine/DecisionPanel";
+import { buildConditionalAdvice } from "@/lib/advice";
 import { normalizeTicker, getLevelMultipliers } from "@/lib/ticker";
 import type { Stock, StockInput, EarlyWarning } from "@/types/stock";
 import type { ActionType, DecisionOutput } from "@/types/decision";
@@ -627,10 +628,15 @@ export default function Home() {
   // Sync DB stocks: use DB as the source of truth for logged-in users.
   // This prevents user A's local-only stocks from leaking to user B on the same device.
   const dbStocksLoadedRef = useRef(false);
+  const stockDataForPctSyncRef = useRef(stockData);
   useEffect(() => {
-    if (!dbStocks) return;
+    stockDataForPctSyncRef.current = stockData;
+  });
+  useEffect(() => {
+    if (!dbStocks || dbStocks.length === 0) return;
     dbStocksLoadedRef.current = true;
     const normalizedDbStocks = dbStocks.map(s => ({ ...s, ticker: normalizeTicker(s.ticker) }));
+    const prevStockData = stockDataForPctSyncRef.current;
 
     setStockData(prev => {
       const existingByTicker = new Map(prev.map(s => [s.ticker, s]));
@@ -645,7 +651,7 @@ export default function Home() {
 
     setUserPcts(current => {
       if (!Array.isArray(current)) return Array(normalizedDbStocks.length).fill(0);
-      const prevByTicker = new Map(stockData.map((s, i) => [s.ticker, current[i]]));
+      const prevByTicker = new Map(prevStockData.map((s, i) => [s.ticker, current[i]]));
       return normalizedDbStocks.map(dbStock => {
         // 优先使用数据库里保存的仓位；若没有则回退到当前 state / localStorage
         if (typeof dbStock.positionPct === "number") {
@@ -655,7 +661,7 @@ export default function Home() {
         return pct !== undefined ? clampUserPct(pct) : 0;
       });
     });
-  }, [dbStocks, stockData]);
+  }, [dbStocks]);
 
   // 自动补全股票行业/板块信息，避免 sector 硬编码为“自定义”
   const { data: stockBasics } = trpc.stock.getStockBasics.useQuery(
@@ -787,7 +793,7 @@ export default function Home() {
     const d = currentDate;
     const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
     const dateStr = `${d.getMonth() + 1}/${d.getDate()} 周${weekdays[d.getDay()]}`;
-    document.title = `中长线持仓仓位管理系统 ${dateStr}`;
+    document.title = `仓位管理系统 ${dateStr}`;
   }, [currentDate]);
 
   // 请求浏览器桌面通知权限，用于止损线提醒
@@ -1026,12 +1032,34 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debouncedUserPcts, stockData, isAuthenticated]);
 
+  // === AI 决策结果状态（需要在仓位分配前声明）===
+  const [stockDecisions, setStockDecisions] = useState<Record<string, DecisionOutput>>({});
+
   const rawAllocs = stockData.map((s, i) => calcAlloc(s, safeUserPcts[i]));
-  const aiPcts = normalizeAllocs(rawAllocs, { maxPcts: stockData.map((s) => calcAllocMax(s)) });
+
+  // 根据 AI 决策引擎的综合评分动态调整目标总仓位和个股权重：
+  // - 平均分 ≥ 60 时逐步加仓到 200%+；≥ 70 时允许到 300%
+  // - 平均分 < 50 时保守，目标总仓位回到 100%
+  // - 个股权重按综合评分倾斜，评分高的股票目标仓位更高
+  const decisionScores = stockData.map((s) => stockDecisions[s.ticker]?.compositeScore);
+  const validScores = decisionScores.filter((s): s is number => typeof s === "number");
+  const avgScore = validScores.length > 0 ? validScores.reduce((a, b) => a + b, 0) / validScores.length : 50;
+  const targetTotalPct = Math.min(
+    DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct,
+    Math.max(100, Math.round((avgScore - 40) * 10)),
+  );
+  const scoreFactors = decisionScores.map((score) => {
+    if (typeof score !== "number") return 1;
+    return Math.max(0.4, Math.min(1.8, score / 60));
+  });
+  const scoreWeightedAllocs = rawAllocs.map((alloc, i) => alloc * scoreFactors[i]);
+
+  const aiPcts = normalizeAllocs(scoreWeightedAllocs, { maxPcts: stockData.map((s) => calcAllocMax(s)) })
+    .map((pct) => Math.min(100, Math.round(pct * (targetTotalPct / 100))));
   const diffs = safeUserPcts.map((u: number, i: number) => aiPcts[i] - u);
-  // 正确的仓位计算：所有个股仓位百分比之和；若超过 100% 说明使用了杠杆
+  // 正确的仓位计算：所有个股仓位百分比之和；是否超限以配置的最大总仓位为准
   const totalUser = safeUserPcts.reduce((a: number, b: number) => a + b, 0);
-  const isLeveraged = totalUser > 100;
+  const isOverMaxTotal = totalUser > DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct;
 
   // ═══ Risk Appetite: higher AI alloc = higher risk tolerance ═══
   const riskAppetites = useMemo(() => {
@@ -1040,7 +1068,6 @@ export default function Home() {
 
   // === Real-time Intraday Data ===
   const [realtimeData, setRealtimeData] = useState<Record<string, { price: number; change: number; changePct: number; open: number; high: number; low: number; prevClose: number; volume: number; time: string }>>({});
-  const [stockDecisions, setStockDecisions] = useState<Record<string, DecisionOutput>>({});
   const [expandedSignals, setExpandedSignals] = useState<Set<string>>(new Set());
   const [expandedTechnicalPanel, setExpandedTechnicalPanel] = useState(true);
 
@@ -1164,7 +1191,7 @@ export default function Home() {
     selectedTicker,
   ]);
 
-  const debouncedDecisionsInput = useDebounce(decisionsInput, 1000);
+  const debouncedDecisionsInput = useDebounce(decisionsInput, 300);
 
   const {
     data: batchDecisionData,
@@ -1264,7 +1291,7 @@ export default function Home() {
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-3 mb-1">
               <Wallet className="w-7 h-7 text-blue-500" />
-              <h1 className="text-xl font-bold">中长线持仓仓位管理系统</h1>
+              <h1 className="text-xl font-bold">仓位管理系统</h1>
               <Link to="/citic-futures" className="ml-2 px-3 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded text-xs font-bold flex items-center gap-1 transition">
                 <BarChart3 className="w-3 h-3" /> 大盘研判
               </Link>
@@ -1354,7 +1381,7 @@ export default function Home() {
               <div className="text-xs text-muted-foreground">{stockData.length > 0 ? "实时跟踪中" : "请添加股票"}</div>
             </CardContent>
           </Card>
-          {!isLeveraged && (
+          {!isOverMaxTotal && (
             <Card className="bg-emerald-50 border-emerald-300">
               <CardContent className="p-3">
                 <div className="text-xs text-emerald-600 font-bold">你的仓位</div>
@@ -1444,6 +1471,8 @@ export default function Home() {
                 const isSelected = selectedTicker === s.ticker;
                 // 以统一的 AI 仓位评分 diff 作为主要提示依据，与仓位调整 tab 同源
                 const hint = getStockActionHint(stockDecisions[s.ticker]);
+                const cardIdx = displayStocks.findIndex(x => x.ticker === s.ticker);
+                const cardUserPct = safeUserPcts[cardIdx] ?? 0;
                 const dailyChange = rt?.changePct ?? s.ret1d;
                 const emergency = getEmergencyAdvice(dailyChange, support);
                 return (
@@ -1532,6 +1561,24 @@ export default function Home() {
                         <span className="mr-1">{hint.icon}</span>{hint.text}
                       </div>
                     )}
+                    {(() => {
+                      const decision = stockDecisions[s.ticker];
+                      if (!decision || emergency) return null;
+                      const tops = pickTopSignals(s.topSignals, 2);
+                      const bots = pickTopSignals(s.bottomSignals, 2);
+                      const hasStrongTop = tops.some((w) => w.level !== "caution");
+                      const hasStrongBot = bots.some((w) => w.level !== "caution");
+                      const conflict = hasStrongTop && hasStrongBot;
+                      const isHighPosition = typeof decision.finalTargetPositionPct === "number" && cardUserPct >= decision.finalTargetPositionPct;
+                      const shouldShow = conflict || isHighPosition;
+                      if (!shouldShow || !decision.levels) return null;
+                      return (
+                        <div className="text-[10px] mt-1 px-2 py-1 rounded bg-slate-50 text-slate-600 border border-slate-200">
+                          💡 {buildConditionalAdvice(decision.finalAction, decision.levels, cardUserPct, conflict)}
+                        </div>
+                      );
+                    })()}
+
                     {emergency && (
                       <div className="mt-2 p-2 bg-orange-50 rounded-md border border-orange-200">
                         <div className="text-[10px] text-orange-600 font-bold mb-0.5">建议操作</div>
@@ -1712,7 +1759,7 @@ export default function Home() {
               {diffs.filter((d: number) => d < 0).length > 0 && (
                 <Card className="rounded-2xl border-orange-200 shadow-sm"><CardHeader className="bg-orange-50/60 pb-2 pt-3 rounded-t-2xl"><CardTitle className="text-sm flex items-center gap-1.5 text-orange-700"><ArrowDown className="w-4 h-4"/> 降低</CardTitle></CardHeader><CardContent className="p-3">{stockData.map((s, idx) => diffs[idx] < 0 ? <div key={s.ticker} className="flex justify-between py-1.5 text-sm border-b border-slate-50 last:border-0"><span className="font-medium text-slate-700">{s.name}</span><span className="text-orange-500 font-semibold">{diffs[idx]}%</span></div> : null)}</CardContent></Card>
               )}
-              <Card className="rounded-2xl border-amber-200 shadow-sm"><CardContent className="p-4"><div className="font-bold text-amber-700 text-sm mb-2 flex items-center gap-1.5"><Info className="w-4 h-4"/> 纪律</div><ul className="text-xs text-amber-700/80 space-y-1.5"><li>• 加重分 2-3 次</li><li>• 降低先减 1/3</li><li>• {isLeveraged ? "使用杠杆/融资时，请严格控制单票风险与整体回撤" : `总仓位 ${totalUser}% ${totalUser > 100 ? "超仓！" : totalUser < 100 ? `余 ${100-totalUser}%` : "满仓"}`}</li></ul></CardContent></Card>
+              <Card className="rounded-2xl border-amber-200 shadow-sm"><CardContent className="p-4"><div className="font-bold text-amber-700 text-sm mb-2 flex items-center gap-1.5"><Info className="w-4 h-4"/> 纪律</div><ul className="text-xs text-amber-700/80 space-y-1.5"><li>• 加重分 2-3 次</li><li>• 降低先减 1/3</li><li>• {isOverMaxTotal ? `总仓位 ${totalUser}% 超过上限 ${DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct}%，请优先降仓` : `总仓位 ${totalUser}% / ${DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct}% ${totalUser < DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct ? `余 ${DEFAULT_UI_RISK_CONFIG.maxTotalPositionPct - totalUser}%` : "满仓"}`}</li></ul></CardContent></Card>
             </div>
           </TabsContent>
 

@@ -95,20 +95,29 @@ export function recalcFromHistory(
     return createPlaceholderStock(stock);
   }
 
-  const close = prices[prices.length - 1];
-  const prevClose = prices[prices.length - 2] ?? close;
-  const close5d = prices[prices.length - 6] ?? prices[0];
-  const close20d = prices[prices.length - 21] ?? prices[0];
-  const ma5 = calcMA(prices, 5);
-  const ma10 = calcMA(prices, 10);
-  const ma20 = calcMA(prices, 20);
+  // 若提供盘中实时价，用实时价替换最后一根历史收盘价参与指标计算，
+  // 使卡片上的 KDJ/RSI/布林带等信号跟随最新行情刷新。
+  // AI 决策输入（stableDisplayStocks/stableSelectedStock）不传 currentPrice，
+  // 因此仍基于历史收盘价，避免盘中抖动。
+  const useRealtimePrice = options.currentPrice !== undefined && options.currentPrice > 0 && prices.length > 0;
+  const effectivePrices: number[] = useRealtimePrice
+    ? [...prices.slice(0, -1), options.currentPrice as number]
+    : prices;
+
+  const close = effectivePrices[effectivePrices.length - 1]!;
+  const prevClose = effectivePrices[effectivePrices.length - 2] ?? close;
+  const close5d = effectivePrices[effectivePrices.length - 6] ?? effectivePrices[0]!;
+  const close20d = effectivePrices[effectivePrices.length - 21] ?? effectivePrices[0]!;
+  const ma5 = calcMA(effectivePrices, 5);
+  const ma10 = calcMA(effectivePrices, 10);
+  const ma20 = calcMA(effectivePrices, 20);
   const bias5 = ((close - ma5) / ma5) * 100;
   const bias20 = ((close - ma20) / ma20) * 100;
-  const rsi = calcRSI(prices);
-  const macd = calcMACD(prices);
-  const macdFull = calcMACDFull(prices);
-  const bbPos = calcBBPos(prices);
-  const obv = calcOBV(prices, volumes);
+  const rsi = calcRSI(effectivePrices);
+  const macd = calcMACD(effectivePrices);
+  const macdFull = calcMACDFull(effectivePrices);
+  const bbPos = calcBBPos(effectivePrices);
+  const obv = calcOBV(effectivePrices, volumes);
   const volRatio = calcVolRatio(volumes);
 
   // 任一核心指标无法计算时返回占位，不静默使用中性值
@@ -273,9 +282,9 @@ export function recalcFromHistory(
     entryZone = ezCfg.lowText(stopLoss, addLow);
   }
 
-  const signalStats = backtestDivergence(prices, riskCfg.divergence);
+  const signalStats = backtestDivergence(effectivePrices, riskCfg.divergence);
   const warnings = calcEarlyWarnings({
-    prices,
+    prices: effectivePrices,
     vols: volumes,
     rsi,
     macd,
@@ -305,7 +314,7 @@ export function recalcFromHistory(
     signalStats,
   });
   const bottomFromPatterns = detectBottomSignals({
-    prices,
+    prices: effectivePrices,
     highs,
     lows,
     vols: volumes,

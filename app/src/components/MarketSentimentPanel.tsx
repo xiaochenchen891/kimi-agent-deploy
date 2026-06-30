@@ -38,6 +38,7 @@ export interface MarketSentimentData {
   industryTopLosers?: SectorRankItem[];
   relatedSectors?: RelatedSectorItem[];
   marketDataStatus?: "ok" | "no_data" | "quota_exhausted" | "no_matching_rule";
+  sectorRealtime?: boolean;
 }
 
 interface Props {
@@ -86,7 +87,7 @@ function SectorRankingList({ title, icon, items, emptyText, colorClass, valueCla
   );
 }
 
-function SectorRankingBanner({ topGainers, topLosers }: { topGainers?: SectorRankItem[]; topLosers?: SectorRankItem[] }) {
+function SectorRankingBanner({ topGainers, topLosers, realtime }: { topGainers?: SectorRankItem[]; topLosers?: SectorRankItem[]; realtime?: boolean }) {
   const hasData = (topGainers && topGainers.length > 0) || (topLosers && topLosers.length > 0);
   if (!hasData) return null;
 
@@ -95,7 +96,14 @@ function SectorRankingBanner({ topGainers, topLosers }: { topGainers?: SectorRan
 
   return (
     <div className="mb-4 rounded-xl border border-slate-100 bg-white px-4 py-3 shadow-sm">
-      <div className="text-xs font-medium text-slate-500 mb-2">行业板块涨跌榜</div>
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-xs font-medium text-slate-500">行业板块涨跌榜</div>
+        {realtime ? (
+          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-100">🟢 实时</span>
+        ) : (
+          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200">⏸ 收盘</span>
+        )}
+      </div>
       <div className="grid grid-cols-2 gap-4">
         <div>
           <div className="text-[10px] font-medium text-red-500 mb-1 flex items-center gap-1">
@@ -235,6 +243,7 @@ export function MarketSentimentPanel({ marketSentiment }: Props) {
       <SectorRankingBanner
         topGainers={marketSentiment?.industryTopGainers}
         topLosers={marketSentiment?.industryTopLosers}
+        realtime={marketSentiment?.sectorRealtime}
       />
       <RelatedSectorsBanner relatedSectors={marketSentiment?.relatedSectors} />
       <Collapsible open={open} onOpenChange={setOpen} className="w-full">
