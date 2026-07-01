@@ -1766,7 +1766,7 @@ export default function Home() {
           {/* Tab: Detail Analysis */}
           <TabsContent value="detail" className="space-y-4 mt-6">
             {/* Market Sentiment Metrics */}
-            <MarketSentimentPanel marketSentiment={marketSentiment} />
+            <MarketSentimentPanel marketSentiment={marketSentiment} realtimeQuotes={realtimeData} />
 
             {/* 自选股消息聚合 */}
             <WatchlistNewsPanel data={watchlistNews || undefined} />

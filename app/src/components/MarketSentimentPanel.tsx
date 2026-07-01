@@ -44,6 +44,7 @@ export interface MarketSentimentData {
 
 interface Props {
   marketSentiment?: MarketSentimentData | null;
+  realtimeQuotes?: Record<string, { price: number; changePct: number }> | null;
 }
 
 function formatRatio(n: number | undefined): string {
@@ -88,7 +89,7 @@ function SectorRankingList({ title, icon, items, emptyText, colorClass, valueCla
   );
 }
 
-function RelatedSectorsBanner({ relatedSectors }: { relatedSectors?: RelatedSectorItem[] }) {
+function RelatedSectorsBanner({ relatedSectors, realtimeQuotes }: { relatedSectors?: RelatedSectorItem[]; realtimeQuotes?: Record<string, { price: number; changePct: number }> | null }) {
   const [open, setOpen] = useState(true);
   if (!relatedSectors || relatedSectors.length === 0) return null;
 
@@ -102,32 +103,47 @@ function RelatedSectorsBanner({ relatedSectors }: { relatedSectors?: RelatedSect
       </CollapsibleTrigger>
       <CollapsibleContent className="overflow-hidden transition-all data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
         <div className="px-4 pb-3 space-y-3">
-          {relatedSectors.map((holding) => (
-            <div key={holding.ticker}>
-              <div className="text-[11px] font-medium text-slate-600 mb-1">{holding.name}</div>
-              {holding.sectors.length > 0 ? (
-                <div className="space-y-0.5">
-                  {holding.sectors.map((s, i) => (
-                    <div key={i} className="flex items-center justify-between text-xs">
-                      <span className="truncate flex-1">{s.name}</span>
-                      <span className={`ml-1 font-medium ${s.pctChg >= 0 ? "text-red-500" : "text-emerald-500"}`}>
-                        {s.pctChg >= 0 ? "+" : ""}{s.pctChg.toFixed(2)}%
-                      </span>
-                    </div>
-                  ))}
+          {relatedSectors.map((holding) => {
+            const rt = realtimeQuotes?.[holding.ticker];
+            const hasRt = !!rt;
+            const isUp = hasRt && rt.changePct > 0;
+            const isDown = hasRt && rt.changePct < 0;
+            return (
+              <div key={holding.ticker}>
+                <div className="flex items-center justify-between text-[11px] font-medium text-slate-700 mb-1">
+                  <span>{holding.name}</span>
+                  {hasRt ? (
+                    <span className={isUp ? "text-red-500" : isDown ? "text-emerald-500" : "text-slate-500"}>
+                      个股 {formatPct(rt.changePct)}
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">个股 --</span>
+                  )}
                 </div>
-              ) : (
-                <div className="text-xs text-muted-foreground">未匹配到关联板块</div>
-              )}
-            </div>
-          ))}
+                {holding.sectors.length > 0 ? (
+                  <div className="space-y-0.5 pl-2 border-l-2 border-blue-200/60">
+                    {holding.sectors.map((s, i) => (
+                      <div key={i} className="flex items-center justify-between text-xs">
+                        <span className="truncate flex-1">{s.name}</span>
+                        <span className={`ml-1 font-medium ${s.pctChg >= 0 ? "text-red-500" : "text-emerald-500"}`}>
+                          {s.pctChg >= 0 ? "+" : ""}{s.pctChg.toFixed(2)}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-xs text-muted-foreground">未匹配到关联板块</div>
+                )}
+              </div>
+            );
+          })}
         </div>
       </CollapsibleContent>
     </Collapsible>
   );
 }
 
-export function MarketSentimentPanel({ marketSentiment }: Props) {
+export function MarketSentimentPanel({ marketSentiment, realtimeQuotes }: Props) {
   const [open, setOpen] = useState(false);
 
   const ratio = marketSentiment?.upDownRatio;
@@ -184,7 +200,7 @@ export function MarketSentimentPanel({ marketSentiment }: Props) {
 
   return (
     <>
-      <RelatedSectorsBanner relatedSectors={marketSentiment?.relatedSectors} />
+      <RelatedSectorsBanner relatedSectors={marketSentiment?.relatedSectors} realtimeQuotes={realtimeQuotes} />
       <Collapsible open={open} onOpenChange={setOpen} className="w-full">
       <div className="rounded-2xl border border-slate-100 bg-white shadow-sm">
         <CollapsibleTrigger asChild>
