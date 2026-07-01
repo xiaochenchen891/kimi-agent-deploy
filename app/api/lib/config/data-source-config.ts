@@ -19,6 +19,7 @@ export interface DataSourceConfig {
     announcementsUrl: (shortCode: string) => string;
     announcementBaseUrl: string;
     usConceptUrl: (symbols: string) => string;
+    industryRankingUrl: string;
     referer: string;
     userAgent: string;
     timeoutMs: number;
@@ -104,6 +105,7 @@ export const DEFAULT_DATA_SOURCE_CONFIG: DataSourceConfig = {
     announcementBaseUrl: "https://vip.stock.finance.sina.com.cn",
     usConceptUrl: (symbols: string) =>
       `https://hq.sinajs.cn/list=${symbols}`,
+    industryRankingUrl: "https://vip.stock.finance.sina.com.cn/q/view/newSinaHy.php",
     referer: "https://finance.sina.com.cn/",
     userAgent:
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",

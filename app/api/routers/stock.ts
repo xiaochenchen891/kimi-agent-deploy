@@ -480,7 +480,66 @@ async function getRealtimeSectorRanking(type: string, fs: string): Promise<{ top
   return data;
 }
 
+async function getRealtimeIndustryRankingFromSina(): Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }> {
+  const cacheKey = "sina-industry";
+  const cached = realtimeSectorRankingCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const empty = { topGainers: [] as SectorInfo[], topLosers: [] as SectorInfo[] };
+  const sina = dataSourceConfig.sina;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), sina.timeoutMs);
+    const res = await fetch(sina.industryRankingUrl, {
+      headers: { "User-Agent": sina.userAgent, Referer: sina.referer },
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const buffer = await res.arrayBuffer();
+    const text = iconv.decode(Buffer.from(buffer), "gbk");
+
+    const match = text.match(/var S_Finance_bankuai_sinaindustry = ({[\s\S]*?})\s*$/);
+    if (!match) throw new Error("无法解析新浪行业数据");
+
+    const data = JSON.parse(match[1]);
+    const sectors: SectorInfo[] = [];
+    for (const value of Object.values(data)) {
+      const parts = String(value).split(",");
+      if (parts.length < 6) continue;
+      sectors.push({
+        code: parts[0],
+        name: parts[1],
+        pctChg: Number(parts[5]) || 0,
+        rank: 0,
+        upNums: Number(parts[2]) || 0,
+      });
+    }
+
+    if (sectors.length === 0) return empty;
+
+    const byPct = [...sectors].sort((a, b) => b.pctChg - a.pctChg);
+    byPct.forEach((s, i) => (s.rank = i + 1));
+
+    const result = {
+      topGainers: byPct.slice(0, 10),
+      topLosers: byPct.slice(-10).reverse(),
+    };
+    realtimeSectorRankingCache.set(cacheKey, { data: result, expiresAt: Date.now() + REALTIME_SECTOR_TTL_MS });
+    return result;
+  } catch (e: any) {
+    console.warn("[sina realtime industry] 失败:", e.message);
+    return empty;
+  }
+}
+
 export async function getRealtimeIndustryRanking(): Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }> {
+  // 新浪行业数据当前更稳定，优先使用；失败时回退东方财富
+  const sina = await getRealtimeIndustryRankingFromSina();
+  if (sina.topGainers.length > 0 || sina.topLosers.length > 0) return sina;
   return getRealtimeSectorRanking("industry", "m:90+t:2");
 }
 

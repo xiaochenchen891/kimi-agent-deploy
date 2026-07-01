@@ -88,56 +88,6 @@ function SectorRankingList({ title, icon, items, emptyText, colorClass, valueCla
   );
 }
 
-function SectorRankingBanner({ topGainers, topLosers }: { topGainers?: SectorRankItem[]; topLosers?: SectorRankItem[] }) {
-  const hasData = (topGainers && topGainers.length > 0) || (topLosers && topLosers.length > 0);
-  if (!hasData) return null;
-
-  const gainers = topGainers?.slice(0, 3) || [];
-  const losers = topLosers?.slice(0, 3) || [];
-
-  return (
-    <div className="mb-4 rounded-xl border border-slate-100 bg-white px-4 py-3 shadow-sm">
-      <div className="text-xs font-medium text-slate-500 mb-2">行业板块涨跌榜</div>
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <div className="text-[10px] font-medium text-red-500 mb-1 flex items-center gap-1">
-            <TrendingUp className="w-3 h-3" /> 领涨 TOP3
-          </div>
-          {gainers.length > 0 ? (
-            <div className="space-y-0.5">
-              {gainers.map((s, i) => (
-                <div key={i} className="flex items-center justify-between text-xs">
-                  <span className="truncate flex-1">{i + 1}. {s.name}</span>
-                  <span className="text-red-500 font-medium ml-1">+{s.pctChg.toFixed(2)}%</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="text-xs text-muted-foreground">暂无数据</div>
-          )}
-        </div>
-        <div>
-          <div className="text-[10px] font-medium text-emerald-500 mb-1 flex items-center gap-1">
-            <TrendingDown className="w-3 h-3" /> 领跌 TOP3
-          </div>
-          {losers.length > 0 ? (
-            <div className="space-y-0.5">
-              {losers.map((s, i) => (
-                <div key={i} className="flex items-center justify-between text-xs">
-                  <span className="truncate flex-1">{i + 1}. {s.name}</span>
-                  <span className="text-emerald-500 font-medium ml-1">{s.pctChg.toFixed(2)}%</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="text-xs text-muted-foreground">暂无数据</div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function RelatedSectorsBanner({ relatedSectors }: { relatedSectors?: RelatedSectorItem[] }) {
   const [open, setOpen] = useState(true);
   if (!relatedSectors || relatedSectors.length === 0) return null;
@@ -234,10 +184,6 @@ export function MarketSentimentPanel({ marketSentiment }: Props) {
 
   return (
     <>
-      <SectorRankingBanner
-        topGainers={marketSentiment?.industryTopGainers}
-        topLosers={marketSentiment?.industryTopLosers}
-      />
       <RelatedSectorsBanner relatedSectors={marketSentiment?.relatedSectors} />
       <Collapsible open={open} onOpenChange={setOpen} className="w-full">
       <div className="rounded-2xl border border-slate-100 bg-white shadow-sm">
