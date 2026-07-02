@@ -36,6 +36,20 @@ export interface ScreenerConfig {
   minPullbackScore?: number;
   /** 仅返回指定形态的信号 */
   allowedPatterns?: PatternInfo["type"][];
+  /** 仅返回量能分在此区间内的信号 */
+  minVolumeScore?: number;
+  maxVolumeScore?: number;
+  /** 仅返回收盘价距 MA10 不低于此值的信号 */
+  minDistanceToMa10?: number;
+  /** 仅返回趋势分不低于此值的信号 */
+  minTrendScore?: number;
+  /** 仅返回 K 线实体在此区间内的信号 */
+  minBodySize?: number;
+  maxBodySize?: number;
+  /** 市场情绪过滤：上涨家数超过此值时跳过当日全部信号 */
+  maxAdvancers?: number;
+  /** 市场情绪过滤：涨停家数超过此值时跳过当日全部信号 */
+  maxLimitUp?: number;
 }
 
 export interface PatternInfo {
@@ -85,15 +99,26 @@ export interface ScreenResult {
   candidates: Candidate[];
 }
 
+export interface MarketBreadth {
+  advancers: number;
+  decliners: number;
+  flat: number;
+  limitUp: number;
+  limitDown: number;
+}
+
 export interface WalkForwardSignal {
   date: string;
   exitDate: string;
+  exitDate2: string;
   ticker: string;
   name: string;
   industry: string;
   close: number;
   nextOpen: number;
   nextClose: number;
+  nextNextOpen: number;
+  nextNextClose: number;
   return10d: number;
   distanceToMa10: number;
   bodySize: number;
@@ -103,6 +128,9 @@ export interface WalkForwardSignal {
   totalScore: number;
   openReturn: number;
   closeReturn: number;
+  delayedOpenReturn: number;
+  delayedCloseReturn: number;
+  breadth: MarketBreadth;
 }
 
 export interface SegmentStats {
@@ -118,6 +146,8 @@ export interface WalkForwardResult {
   params: ScreenerConfig;
   totalSignals: number;
   overall: SegmentStats;
+  /** T+1尾盘买入，T+2卖出 */
+  delayedOverall: SegmentStats;
   byPattern: Record<string, SegmentStats>;
   byScoreRange: { range: string; stats: SegmentStats }[];
   byTrendScore: { range: string; stats: SegmentStats }[];

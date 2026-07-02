@@ -10,6 +10,7 @@ import {
   fetchStockDailyHistory,
   fetchStockBasicMaps,
   getLatestTradeDateWithData,
+  computeMarketBreadth,
 } from "../lib/momentum-pullback/fetcher";
 import { getTradeCalendar, clearTradeCalendarCache } from "../lib/trade-calendar";
 import type { ScreenerConfig, MarketBar } from "../lib/momentum-pullback/types";
@@ -35,6 +36,14 @@ const walkForwardInputSchema = z.object({
   weights: weightsSchema,
   minPullbackScore: z.number().min(0).max(100).optional(),
   allowedPatterns: z.array(z.enum(["small_bull", "fake_bear", "doji", "strong_trend", "none"])).optional(),
+  minVolumeScore: z.number().min(0).max(100).optional(),
+  maxVolumeScore: z.number().min(0).max(100).optional(),
+  minDistanceToMa10: z.number().min(0).max(20).optional(),
+  minTrendScore: z.number().min(0).max(100).optional(),
+  minBodySize: z.number().min(0).max(20).optional(),
+  maxBodySize: z.number().min(0).max(20).optional(),
+  maxAdvancers: z.number().min(0).max(10000).optional(),
+  maxLimitUp: z.number().min(0).max(1000).optional(),
 });
 
 const inputSchema = z.object({
@@ -51,6 +60,14 @@ const inputSchema = z.object({
   backtestDays: z.number().min(60).max(500).default(240),
   minPullbackScore: z.number().min(0).max(100).optional(),
   allowedPatterns: z.array(z.enum(["small_bull", "fake_bear", "doji", "strong_trend", "none"])).optional(),
+  minVolumeScore: z.number().min(0).max(100).optional(),
+  maxVolumeScore: z.number().min(0).max(100).optional(),
+  minDistanceToMa10: z.number().min(0).max(20).optional(),
+  minTrendScore: z.number().min(0).max(100).optional(),
+  minBodySize: z.number().min(0).max(20).optional(),
+  maxBodySize: z.number().min(0).max(20).optional(),
+  maxAdvancers: z.number().min(0).max(10000).optional(),
+  maxLimitUp: z.number().min(0).max(1000).optional(),
 });
 
 async function extendHistoryForCandidates(
@@ -107,6 +124,9 @@ export const momentumPullbackRouter = createRouter({
     const marketBars = await fetchMarketDailyHistory(recentDates);
     const { names, industries } = await fetchStockBasicMaps();
 
+    // 计算当日市场广度
+    const tradeDateBreadth = computeMarketBreadth(marketBars, recentDates).get(tradeDate);
+
     // 2. 按 10 日涨幅粗筛，减少后续详细回测请求量
     const withReturn10d: { ticker: string; return10d: number }[] = [];
     for (const [ticker, bars] of marketBars) {
@@ -131,14 +151,14 @@ export const momentumPullbackRouter = createRouter({
       weights: input.weights,
     };
 
-    const prelim = screenCandidates(selectedBars, names, industries, cfg);
+    const prelim = screenCandidates(selectedBars, names, industries, cfg, tradeDateBreadth);
     const backtestTickers = prelim.candidates.slice(0, input.topCount * 2).map((c) => c.ticker);
 
     // 4. 为需要回测的股票拉取更长历史
     await extendHistoryForCandidates(selectedBars, backtestTickers, tradeDate, input.backtestDays);
 
     // 5. 重新评分并回测
-    const result = screenCandidates(selectedBars, names, industries, cfg);
+    const result = screenCandidates(selectedBars, names, industries, cfg, tradeDateBreadth);
 
     console.log(
       `[momentumPullback.screen] date=${tradeDate} screened=${result.totalScreened} candidates=${result.candidates.length} duration=${Date.now() - start}ms`,

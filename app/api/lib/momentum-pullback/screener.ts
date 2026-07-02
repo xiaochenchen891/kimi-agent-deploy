@@ -3,8 +3,10 @@
  * 纯函数，便于单元测试。
  */
 
+import { computeMarketBreadth } from "./fetcher";
 import type {
   MarketBar,
+  MarketBreadth,
   ScreenerConfig,
   Candidate,
   ScreenResult,
@@ -238,7 +240,18 @@ export function screenCandidates(
   names: Map<string, string>,
   industries: Map<string, string>,
   cfg: ScreenerConfig,
+  breadth?: MarketBreadth,
 ): ScreenResult {
+  // 0. 市场情绪过滤
+  if (breadth) {
+    if (cfg.maxAdvancers !== undefined && breadth.advancers > cfg.maxAdvancers) {
+      return { tradeDate: cfg.tradeDate, totalScreened: 0, avgScore: 0, candidates: [] };
+    }
+    if (cfg.maxLimitUp !== undefined && breadth.limitUp > cfg.maxLimitUp) {
+      return { tradeDate: cfg.tradeDate, totalScreened: 0, avgScore: 0, candidates: [] };
+    }
+  }
+
   // 1. 计算行业 5 日涨幅
   const industryReturns = computeIndustryReturns(tickerBars, industries);
 
@@ -270,12 +283,11 @@ export function screenCandidates(
       subScores.sector * cfg.weights.sector;
 
     const pattern = pullback.pattern;
-    // 核心约束：收盘价或最低价落在 MA10 附近，且不能是纯粹无形态的 K 线
-    const lowDistanceToMa10 = toPctChange(last.low, trend.ma10);
-    if (
-      Math.abs(pullback.details.distanceToMa10) > cfg.maxDistanceToMa10 &&
-      Math.abs(lowDistanceToMa10) > cfg.maxDistanceToMa10
-    ) {
+    // 核心约束：收盘价落在 MA10 附近，且不能是纯粹无形态的 K 线
+    if (Math.abs(pullback.details.distanceToMa10) > cfg.maxDistanceToMa10) {
+      continue;
+    }
+    if (cfg.minDistanceToMa10 !== undefined && Math.abs(pullback.details.distanceToMa10) < cfg.minDistanceToMa10) {
       continue;
     }
     if (pattern.type === "none" && pullback.score < 50) continue;
@@ -283,6 +295,11 @@ export function screenCandidates(
     // 高概率模式过滤
     if (cfg.minPullbackScore !== undefined && pullback.score < cfg.minPullbackScore) continue;
     if (cfg.allowedPatterns !== undefined && !cfg.allowedPatterns.includes(pattern.type)) continue;
+    if (cfg.minVolumeScore !== undefined && volScore < cfg.minVolumeScore) continue;
+    if (cfg.maxVolumeScore !== undefined && volScore > cfg.maxVolumeScore) continue;
+    if (cfg.minTrendScore !== undefined && trend.score < cfg.minTrendScore) continue;
+    if (cfg.minBodySize !== undefined && pullback.details.bodySize < cfg.minBodySize) continue;
+    if (cfg.maxBodySize !== undefined && pullback.details.bodySize > cfg.maxBodySize) continue;
 
     const backtest = backtestStock(bars, cfg);
 
@@ -370,6 +387,9 @@ export function runWalkForward(
   cfg: ScreenerConfig,
   tradeDates: string[],
 ): WalkForwardResult {
+  // 预计算市场广度
+  const breadthMap = computeMarketBreadth(allBars, tradeDates);
+
   // 预计算每只股票 date -> index
   const dateIndexMap = new Map<string, Map<string, number>>();
   for (const [ticker, bars] of allBars) {
@@ -382,9 +402,10 @@ export function runWalkForward(
 
   const signals: WalkForwardSignal[] = [];
 
-  for (let di = 0; di < tradeDates.length - 1; di++) {
+  for (let di = 0; di < tradeDates.length - 2; di++) {
     const date = tradeDates[di];
     const exitDate = tradeDates[di + 1];
+    const exitDate2 = tradeDates[di + 2];
     cfg.tradeDate = date;
 
     // 构建截至 date 的 bars
@@ -397,25 +418,31 @@ export function runWalkForward(
       tickerBars.set(ticker, bars.slice(0, idx + 1));
     }
 
-    const result = screenCandidates(tickerBars, names, industries, cfg);
+    const breadth = breadthMap.get(date);
+    const result = screenCandidates(tickerBars, names, industries, cfg, breadth);
 
     for (const c of result.candidates) {
       const tickerBarsAll = allBars.get(c.ticker);
       const idxMap = dateIndexMap.get(c.ticker);
       if (!tickerBarsAll || !idxMap) continue;
       const exitIdx = idxMap.get(exitDate);
-      if (exitIdx === undefined) continue;
+      const exit2Idx = idxMap.get(exitDate2);
+      if (exitIdx === undefined || exit2Idx === undefined) continue;
       const nextBar = tickerBarsAll[exitIdx];
+      const nextNextBar = tickerBarsAll[exit2Idx];
 
       signals.push({
         date,
         exitDate,
+        exitDate2,
         ticker: c.ticker,
         name: c.name,
         industry: c.industry,
         close: c.close,
         nextOpen: nextBar.open,
         nextClose: nextBar.close,
+        nextNextOpen: nextNextBar.open,
+        nextNextClose: nextNextBar.close,
         return10d: c.return10d,
         distanceToMa10: c.distanceToMa10,
         bodySize: c.bodySize,
@@ -425,6 +452,9 @@ export function runWalkForward(
         totalScore: c.totalScore,
         openReturn: ((nextBar.open - c.close) / c.close) * 100,
         closeReturn: ((nextBar.close - c.close) / c.close) * 100,
+        delayedOpenReturn: ((nextNextBar.open - nextBar.close) / nextBar.close) * 100,
+        delayedCloseReturn: ((nextNextBar.close - nextBar.close) / nextBar.close) * 100,
+        breadth: breadthMap.get(date) || { advancers: 0, decliners: 0, flat: 0, limitUp: 0, limitDown: 0 },
       });
     }
   }
@@ -433,6 +463,9 @@ export function runWalkForward(
     params: cfg,
     totalSignals: signals.length,
     overall: segmentStats(signals),
+    delayedOverall: segmentStats(
+      signals.map((s) => ({ ...s, openReturn: s.delayedOpenReturn, closeReturn: s.delayedCloseReturn })),
+    ),
     byPattern: Object.fromEntries(
       ["small_bull", "fake_bear", "doji", "none"].map((type) => [
         type,

@@ -4,7 +4,13 @@
 
 import { callTushare } from "../tushare";
 import { getLatestTradeDateWithData, getRecentTradeDates } from "../trade-calendar";
-import type { MarketBar } from "./types";
+import type { MarketBar, MarketBreadth } from "./types";
+import {
+  getCachedMarketDaily,
+  setCachedMarketDaily,
+  getCachedStockDaily,
+  setCachedStockDaily,
+} from "./cache";
 
 const DAILY_FIELDS = "ts_code,trade_date,open,high,low,close,vol,amount";
 
@@ -35,8 +41,13 @@ export async function fetchMarketDailyHistory(
 
   for (const date of tradeDates) {
     try {
-      const res = await callTushare("daily", { trade_date: date }, DAILY_FIELDS);
-      for (const item of res.data?.items || []) {
+      let items = getCachedMarketDaily(date);
+      if (items === undefined) {
+        const res = await callTushare("daily", { trade_date: date }, DAILY_FIELDS);
+        items = res.data?.items || [];
+        setCachedMarketDaily(date, items);
+      }
+      for (const item of items) {
         const bar = toMarketBar(item);
         if (!map.has(bar.ticker)) map.set(bar.ticker, []);
         map.get(bar.ticker)!.push(bar);
@@ -72,12 +83,17 @@ export async function fetchStockDailyHistory(
   const startStr = fmtDate(start);
 
   try {
-    const res = await callTushare(
-      "daily",
-      { ts_code: ticker, start_date: startStr, end_date: endDate },
-      "trade_date,open,high,low,close,vol,amount",
-    );
-    return (res.data?.items || [])
+    let items = getCachedStockDaily(ticker, startStr, endDate);
+    if (items === undefined) {
+      const res = await callTushare(
+        "daily",
+        { ts_code: ticker, start_date: startStr, end_date: endDate },
+        "trade_date,open,high,low,close,vol,amount",
+      );
+      items = res.data?.items || [];
+      setCachedStockDaily(ticker, startStr, endDate, items);
+    }
+    return (items || [])
       .map((item: any[]) => ({
         ticker,
         date: String(item[0]),
@@ -115,3 +131,36 @@ export async function fetchStockBasicMaps(): Promise<{
 }
 
 export { getLatestTradeDateWithData, getRecentTradeDates };
+
+/**
+ * 计算每个交易日的市场广度（涨跌家数、涨跌停家数）
+ */
+export function computeMarketBreadth(
+  allBars: Map<string, MarketBar[]>,
+  tradeDates: string[],
+): Map<string, MarketBreadth> {
+  const result = new Map<string, MarketBreadth>();
+  for (const date of tradeDates) {
+    result.set(date, { advancers: 0, decliners: 0, flat: 0, limitUp: 0, limitDown: 0 });
+  }
+
+  for (const [, bars] of allBars) {
+    const sorted = bars.sort((a, b) => a.date.localeCompare(b.date));
+    for (let i = 1; i < sorted.length; i++) {
+      const today = sorted[i];
+      const prev = sorted[i - 1];
+      const pct = prev.close === 0 ? 0 : ((today.close - prev.close) / prev.close) * 100;
+      const breadth = result.get(today.date);
+      if (!breadth) continue;
+
+      if (pct > 0) breadth.advancers++;
+      else if (pct < 0) breadth.decliners++;
+      else breadth.flat++;
+
+      if (pct >= 9.8) breadth.limitUp++;
+      if (pct <= -9.8) breadth.limitDown++;
+    }
+  }
+
+  return result;
+}

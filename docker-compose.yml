@@ -47,6 +47,8 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL}
       OPENAI_MODEL: ${OPENAI_MODEL}
       OWNER_UNION_ID: ${OWNER_UNION_ID}
+    volumes:
+      - tushare_cache:/app/.cache/tushare
     depends_on:
       - mysql
 
@@ -72,3 +74,4 @@ services:
 volumes:
   mysql_data:
   searxng_data:
+  tushare_cache:
