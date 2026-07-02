@@ -61,7 +61,8 @@ export interface SubScores {
   trend: number;
   pullback: number;
   volume: number;
-  sector: number;
+  /** 行业分缺失时为 null，避免用 50 做静默兜底 */
+  sector: number | null;
 }
 
 export interface BacktestStats {

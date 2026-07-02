@@ -137,9 +137,9 @@ async function checkApi() {
 function checkSourceFallbacks() {
   section("2. 源码兜底模式扫描");
   const patterns = [
-    { label: "静默 return 50", cmd: "grep", args: ["-Rns", "return 50", "api/lib/analyzers/", "src/lib/indicators.ts"] },
-    { label: "静默 score = 50", cmd: "sh", args: ["-c", "grep -Rns 'score = 50' api/lib/analyzers/ src/lib/indicators.ts | grep -v 'baseline-neutral' || true"] },
-    { label: "空数组兜底", cmd: "grep", args: ["-Rns", "return []", "api/lib/analyzers/", "src/lib/indicators.ts"] },
+    { label: "静默 return 50", cmd: "grep", args: ["-Rns", "return 50", "api/lib/analyzers/", "api/lib/momentum-pullback/", "src/lib/indicators.ts"] },
+    { label: "静默 score = 50", cmd: "sh", args: ["-c", "grep -Rns 'score = 50' api/lib/analyzers/ api/lib/momentum-pullback/ src/lib/indicators.ts | grep -v 'baseline-neutral' || true"] },
+    { label: "空数组兜底", cmd: "grep", args: ["-Rns", "return []", "api/lib/analyzers/", "api/lib/momentum-pullback/", "src/lib/indicators.ts"] },
   ];
 
   for (const p of patterns) {

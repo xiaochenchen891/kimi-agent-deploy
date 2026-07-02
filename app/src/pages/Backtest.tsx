@@ -633,7 +633,8 @@ export default function Backtest() {
   );
 }
 
-function ScoreBadge({ v }: { v: number }) {
+function ScoreBadge({ v }: { v: number | null }) {
+  if (v === null) return <span className="text-slate-300 font-medium">-</span>;
   const color = v >= 70 ? "text-red-500" : v >= 50 ? "text-amber-500" : "text-slate-400";
   return <span className={`${color} font-medium`}>{v}</span>;
 }

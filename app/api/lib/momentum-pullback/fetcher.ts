@@ -31,31 +31,64 @@ function fmtDate(d: Date): string {
   return d.toISOString().slice(0, 10).replace(/-/g, "");
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchMarketDailyWithCache(date: string): Promise<any[]> {
+  let items = getCachedMarketDaily(date);
+  if (items !== undefined) return items;
+
+  let lastError: any;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await callTushare("daily", { trade_date: date }, DAILY_FIELDS);
+      items = res.data?.items || [];
+      setCachedMarketDaily(date, items);
+      return items;
+    } catch (e: any) {
+      lastError = e;
+      const msg = e?.message || "";
+      if (msg.includes("频率超限") || msg.includes("访问接口") || msg.includes("500次")) {
+        console.warn(`[momentum-pullback] daily ${date} 频率超限，等待重试 ${attempt + 1}/3`);
+        await sleep(5000 + attempt * 5000);
+      } else if (msg.includes("aborted") || msg.includes("fetch failed")) {
+        await sleep(2000 + attempt * 2000);
+      } else {
+        break;
+      }
+    }
+  }
+  throw lastError;
+}
+
 /**
  * 获取最近 N 个交易日全市场日线数据
  */
 export async function fetchMarketDailyHistory(
   tradeDates: string[],
+  concurrency = 5,
 ): Promise<Map<string, MarketBar[]>> {
   const map = new Map<string, MarketBar[]>();
 
-  for (const date of tradeDates) {
-    try {
-      let items = getCachedMarketDaily(date);
-      if (items === undefined) {
-        const res = await callTushare("daily", { trade_date: date }, DAILY_FIELDS);
-        items = res.data?.items || [];
-        setCachedMarketDaily(date, items);
+  let idx = 0;
+  async function worker() {
+    while (idx < tradeDates.length) {
+      const date = tradeDates[idx++];
+      try {
+        const items = await fetchMarketDailyWithCache(date);
+        for (const item of items) {
+          const bar = toMarketBar(item);
+          if (!map.has(bar.ticker)) map.set(bar.ticker, []);
+          map.get(bar.ticker)!.push(bar);
+        }
+      } catch (e: any) {
+        console.warn(`[momentum-pullback] daily ${date} 失败:`, e.message);
       }
-      for (const item of items) {
-        const bar = toMarketBar(item);
-        if (!map.has(bar.ticker)) map.set(bar.ticker, []);
-        map.get(bar.ticker)!.push(bar);
-      }
-    } catch (e: any) {
-      console.warn(`[momentum-pullback] daily ${date} 失败:`, e.message);
     }
   }
+
+  await Promise.all(Array.from({ length: concurrency }, worker));
 
   // 按日期排序并去重
   for (const [ticker, bars] of map) {

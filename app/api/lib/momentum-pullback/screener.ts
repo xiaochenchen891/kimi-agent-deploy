@@ -140,10 +140,10 @@ function scoreVolume(bars: MarketBar[]): number {
   return score;
 }
 
-function scoreSector(industryReturns: Map<string, number>, industry: string): number {
-  if (!industry || industryReturns.size === 0) return 50;
+function scoreSector(industryReturns: Map<string, number>, industry: string): number | null {
+  if (!industry || industryReturns.size === 0) return null;
   const ret = industryReturns.get(industry);
-  if (ret === undefined) return 50;
+  if (ret === undefined) return null;
   const values = Array.from(industryReturns.values()).sort((a, b) => a - b);
   const rank = values.filter((v) => v < ret).length;
   return (rank / values.length) * 100;
@@ -273,14 +273,25 @@ export function screenCandidates(
       trend: Math.round(trend.score),
       pullback: Math.round(pullback.score),
       volume: Math.round(volScore),
-      sector: Math.round(sectorScore),
+      sector: sectorScore === null ? null : Math.round(sectorScore),
     };
 
+    // 行业分缺失时，将其权重按比例分配给趋势/回踩/量能
+    const hasSector = subScores.sector !== null;
+    const activeWeights = hasSector
+      ? cfg.weights
+      : {
+          trend: cfg.weights.trend + cfg.weights.sector * (cfg.weights.trend / (cfg.weights.trend + cfg.weights.pullback + cfg.weights.volume)),
+          pullback: cfg.weights.pullback + cfg.weights.sector * (cfg.weights.pullback / (cfg.weights.trend + cfg.weights.pullback + cfg.weights.volume)),
+          volume: cfg.weights.volume + cfg.weights.sector * (cfg.weights.volume / (cfg.weights.trend + cfg.weights.pullback + cfg.weights.volume)),
+          sector: 0,
+        };
+
     const totalScore =
-      subScores.trend * cfg.weights.trend +
-      subScores.pullback * cfg.weights.pullback +
-      subScores.volume * cfg.weights.volume +
-      subScores.sector * cfg.weights.sector;
+      subScores.trend * activeWeights.trend +
+      subScores.pullback * activeWeights.pullback +
+      subScores.volume * activeWeights.volume +
+      (subScores.sector ?? 0) * activeWeights.sector;
 
     const pattern = pullback.pattern;
     // 核心约束：收盘价落在 MA10 附近，且不能是纯粹无形态的 K 线
