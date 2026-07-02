@@ -37,8 +37,10 @@ export async function getTradeCalendar(daysBack = 90): Promise<string[]> {
       { exchange: "SSE", start_date: start, end_date: end, is_open: "1" },
       "cal_date,is_open"
     );
+    const todayBeijing = new Date(now + 8 * 60 * 60 * 1000).toISOString().slice(0, 10).replace(/-/g, "");
     const dates = (res.data?.items || [])
       .map((item: any[]) => String(item[0]))
+      .filter((d: string) => d <= todayBeijing)
       .sort((a: string, b: string) => b.localeCompare(a));
     calendarCache = { dates, fetchedAt: now };
     return dates;
@@ -64,6 +66,34 @@ export async function getRecentTradeDates(count: number): Promise<string[]> {
 export async function getLastTradeDate(): Promise<string> {
   const dates = await getRecentTradeDates(1);
   return dates[0] ?? fmtDate(new Date());
+}
+
+// 从最近 10 个交易日中，找到已经有 Tushare 指数日线数据（000001.SH）的最新日期
+// 用 index_daily 代替 limit_list_d 做存在性检查，避免消耗 limit_list_d 的日配额
+const latestDateWithDataCache = new Map<string, { date: string; expiresAt: number }>();
+const LATEST_DATE_TTL_MS = 30 * 60 * 1000;
+
+export async function getLatestTradeDateWithData(): Promise<string> {
+  const cacheKey = "latest";
+  const cached = latestDateWithDataCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.date;
+  }
+
+  const dates = await getRecentTradeDates(10);
+  for (const date of dates) {
+    try {
+      const idxRes = await callTushare("index_daily", { ts_code: "000001.SH", trade_date: date }, "trade_date,close");
+      if ((idxRes.data?.items || []).length > 0) {
+        latestDateWithDataCache.set(cacheKey, { date, expiresAt: Date.now() + LATEST_DATE_TTL_MS });
+        return date;
+      }
+    } catch (e: any) {
+      console.warn(`[latestDate] ${date} 检查失败:`, e.message);
+    }
+  }
+  // 兜底：返回最近一个交易日
+  return await getLastTradeDate();
 }
 
 export function clearTradeCalendarCache(): void {

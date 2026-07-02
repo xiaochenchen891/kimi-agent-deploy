@@ -11,7 +11,7 @@ import { analyzeFundamental } from "../lib/analyzers/fundamental";
 import { getMarketConfig } from "../lib/config/market-config";
 import { getDataSourceConfig } from "../lib/config/data-source-config";
 import { callTushare } from "../lib/tushare";
-import { getRecentTradeDates, getLastTradeDate, getTradeCalendar } from "../lib/trade-calendar";
+import { getRecentTradeDates, getLastTradeDate, getTradeCalendar, getLatestTradeDateWithData } from "../lib/trade-calendar";
 import { getLimitUpDownCounts } from "../lib/market-data-cache";
 import { fetchDailyBarsStrict, fetchMarketContextStrict, fetchFundamentalData } from "../lib/trend-research/fetcher";
 import { computeTechTrendScore, computeCompositeScore, trendFromScore, suggestionFromScore } from "../lib/trend-research/compute";
@@ -69,34 +69,6 @@ function isMarketOpenNow(tradeDates: string[]): boolean {
   const time = cst.getUTCHours() * 60 + cst.getUTCMinutes();
   // 9:30-11:30, 13:00-15:00
   return (time >= 570 && time <= 690) || (time >= 780 && time <= 900);
-}
-
-// 从最近 10 个交易日中，找到已经有 Tushare 指数日线数据（000001.SH）的最新日期
-// 用 index_daily 代替 limit_list_d 做存在性检查，避免消耗 limit_list_d 的日配额
-const latestDateWithDataCache = new Map<string, { date: string; expiresAt: number }>();
-const LATEST_DATE_TTL_MS = 30 * 60 * 1000;
-
-async function getLatestTradeDateWithData(): Promise<string> {
-  const cacheKey = "latest";
-  const cached = latestDateWithDataCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.date;
-  }
-
-  const dates = await getRecentTradeDates(10);
-  for (const date of dates) {
-    try {
-      const idxRes = await callTushare("index_daily", { ts_code: "000001.SH", trade_date: date }, "trade_date,close");
-      if ((idxRes.data?.items || []).length > 0) {
-        latestDateWithDataCache.set(cacheKey, { date, expiresAt: Date.now() + LATEST_DATE_TTL_MS });
-        return date;
-      }
-    } catch (e: any) {
-      console.warn(`[latestDate] ${date} 检查失败:`, e.message);
-    }
-  }
-  // 兜底：返回最近一个交易日
-  return await getLastTradeDate();
 }
 
 interface SectorInfo {
@@ -551,6 +523,7 @@ export async function getRealtimeConceptRanking(): Promise<{ topGainers: SectorI
 // 关键词同时覆盖同花顺概念和东方财富概念命名习惯
 const INDUSTRY_TO_SECTOR_KEYWORDS: Record<string, string[]> = {
   "能源金属": ["锂", "钴", "镍", "稀土", "盐湖提锂", "动力电池回收", "锂电池", "固态电池", "动力电池", "钠离子电池", "能源金属", "小金属"],
+  "小金属": ["小金属", "稀土永磁", "锂", "钴", "镍", "盐湖提锂", "锂电池", "固态电池", "能源金属", "动力电池回收", "稀土"],
   "有色金属": ["锂", "钴", "镍", "稀土", "有色", "钨", "钼", "小金属", "能源金属"],
   "电池": ["锂电池", "固态电池", "动力电池", "钠离子电池", "储能", "能源金属"],
   "通信设备": ["CPO", "光芯片", "光模块", "光通信", "光互连", "算力", "算力概念", "6G", "卫星通信", "卫星导航", "射频", "通信设备", "消费电子"],
@@ -599,16 +572,21 @@ function buildRelatedSectors(tickers: string[], allSectors: SectorInfo[], basicM
     const tsCode = normalizeTicker(ticker);
     const basic = basicMap.get(tsCode);
     const keywords = getSectorKeywordsForStock(basic);
-    const matched = keywords.length > 0
-      ? allSectors
-          .filter((s) => keywords.some((k) => s.name.includes(k)))
-          .sort((a, b) => b.pctChg - a.pctChg)
-          .slice(0, 8)
-      : [];
+    if (keywords.length === 0) {
+      return { ticker, name: basic?.name || ticker, sectors: [] };
+    }
+    const matched = allSectors.filter((s) => keywords.some((k) => s.name.includes(k)));
+    const seen = new Set<string>();
+    const deduped = matched.filter((s) => {
+      if (seen.has(s.name)) return false;
+      seen.add(s.name);
+      return true;
+    });
+    const sectors = deduped.sort((a, b) => b.pctChg - a.pctChg).slice(0, 8);
     return {
       ticker,
       name: basic?.name || ticker,
-      sectors: matched,
+      sectors,
     };
   });
 }

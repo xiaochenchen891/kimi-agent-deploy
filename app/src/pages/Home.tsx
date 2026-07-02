@@ -6,7 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Slider } from "@/components/ui/slider";
 import { Link } from "react-router-dom";
-import { TrendingUp, ArrowUp, ArrowDown, AlertTriangle, BarChart3, LayoutGrid, Wallet, Save, CalendarDays, Activity, Zap, Share2, Radio, LogOut, User, Trash2, Info, ChevronDown, MessageCircle, Star } from "lucide-react";
+import { TrendingUp, ArrowUp, ArrowDown, AlertTriangle, BarChart3, LayoutGrid, Wallet, Save, CalendarDays, Activity, Zap, Share2, Radio, LogOut, User, Trash2, Info, ChevronDown, MessageCircle, Star, LineChart } from "lucide-react";
 import { trpc } from "@/providers/trpc";
 import { useAuth } from "@/hooks/useAuth";
 import { useDebounce } from "@/hooks/useDebounce";
@@ -1294,6 +1294,9 @@ export default function Home() {
               <h1 className="text-xl font-bold">仓位管理系统</h1>
               <Link to="/citic-futures" className="ml-2 px-3 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded text-xs font-bold flex items-center gap-1 transition">
                 <BarChart3 className="w-3 h-3" /> 大盘研判
+              </Link>
+              <Link to="/backtest" className="ml-2 px-3 py-1 bg-indigo-500 hover:bg-indigo-600 text-white rounded text-xs font-bold flex items-center gap-1 transition">
+                <LineChart className="w-3 h-3" /> 回测系统
               </Link>
             </div>
             <div className="flex items-center gap-3">

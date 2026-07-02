@@ -1,5 +1,5 @@
+import { getLatestTradeDateWithData, getRecentTradeDates } from "../trade-calendar";
 import {
-  getRecentTradeDates,
   fetchCITICFutures,
   fetchNorthbound,
   fetchMargin,
@@ -50,11 +50,16 @@ export async function getMarketComposite(tradeDate?: string): Promise<MarketComp
     throw new Error("无法获取最近交易日");
   }
 
-  let latestDate = dates[0];
-  let prevDate: string | null = dates[1] ?? null;
+  let latestDate: string;
+  let prevDate: string | null;
   if (tradeDate) {
     latestDate = tradeDate;
     const idx = dates.indexOf(tradeDate);
+    prevDate = idx > 0 ? dates[idx - 1] : null;
+  } else {
+    // 默认取“已有数据”的最新交易日，避免盘中或早上数据未更新时全部异常
+    latestDate = await getLatestTradeDateWithData();
+    const idx = dates.indexOf(latestDate);
     prevDate = idx > 0 ? dates[idx - 1] : null;
   }
 
