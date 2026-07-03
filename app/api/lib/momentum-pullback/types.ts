@@ -35,8 +35,12 @@ export interface ScreenerConfig {
   takeProfitPct: number;
   weights: ScoreWeights;
   backtestDays: number;
-  /** 买入方式：close=T日收盘买入（默认），breakout=突破前高时买入 */
-  entryMode?: "close" | "breakout";
+  /** 买入方式：close=T日收盘买入（默认），breakout=突破前高时买入，gapUp=仅跳空高开时开盘价买入 */
+  entryMode?: "close" | "breakout" | "gapUp";
+  /** 突破买入时参考前几日高点，默认同 lookbackDays */
+  entryLookbackDays?: number;
+  /** 突破买入触发价相对于前高的倍数，默认 1.001 */
+  entryBreakoutMult?: number;
   /** 市场情绪过滤：上涨家数超过此值时跳过当日全部信号 */
   maxAdvancers?: number;
   /** 市场情绪过滤：涨停家数超过此值时跳过当日全部信号 */

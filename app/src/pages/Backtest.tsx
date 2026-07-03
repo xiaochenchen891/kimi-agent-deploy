@@ -102,7 +102,9 @@ export default function Backtest() {
   const [minTrendScore, setMinTrendScore] = useState(60);
   const [stopLossPct, setStopLossPct] = useState(-3);
   const [takeProfitPct, setTakeProfitPct] = useState(0);
-  const [entryMode, setEntryMode] = useState<"close" | "breakout">("close");
+  const [entryMode, setEntryMode] = useState<"close" | "breakout" | "gapUp">("close");
+  const [entryLookbackDays, setEntryLookbackDays] = useState(20);
+  const [entryBreakoutMult, setEntryBreakoutMult] = useState(1.001);
   const [weights, setWeights] = useState(DEFAULT_WEIGHTS);
   const [maxAdvancers, setMaxAdvancers] = useState(10000);
   const [maxLimitUp, setMaxLimitUp] = useState(1000);
@@ -131,6 +133,8 @@ export default function Backtest() {
     stopLossPct,
     takeProfitPct,
     entryMode,
+    entryLookbackDays,
+    entryBreakoutMult,
     weights: normalizedWeights,
     maxAdvancers: maxAdvancers < 10000 ? maxAdvancers : undefined,
     maxLimitUp: maxLimitUp < 1000 ? maxLimitUp : undefined,
@@ -191,6 +195,8 @@ export default function Backtest() {
     setStopLossPct(-3);
     setTakeProfitPct(0);
     setEntryMode("close");
+    setEntryLookbackDays(20);
+    setEntryBreakoutMult(1.001);
     setWeights(DEFAULT_WEIGHTS);
     setMaxAdvancers(10000);
     setMaxLimitUp(1000);
@@ -206,7 +212,7 @@ export default function Backtest() {
     `趋势分≥${minTrendScore}`,
     `止损${stopLossPct}%`,
     takeProfitPct > 0 ? `止盈${takeProfitPct}%` : "",
-    entryMode === "breakout" ? "突破买入" : "收盘买入",
+    entryMode === "close" ? "收盘买入" : entryMode === "breakout" ? "突破买入" : "跳空买入",
     maxAdvancers < 10000 ? `上涨家数≤${maxAdvancers}` : "",
     maxLimitUp < 1000 ? `涨停≤${maxLimitUp}` : "",
   ].filter(Boolean).join(" + ") || "无额外过滤";
@@ -328,11 +334,12 @@ export default function Backtest() {
                 <Label className="text-xs">买入方式</Label>
                 <select
                   value={entryMode}
-                  onChange={(e) => setEntryMode(e.target.value as "close" | "breakout")}
+                  onChange={(e) => setEntryMode(e.target.value as "close" | "breakout" | "gapUp")}
                   className="w-full h-9 rounded-md border border-input bg-transparent px-2 text-xs"
                 >
                   <option value="close">T 日收盘买入</option>
                   <option value="breakout">突破前高买入</option>
+                  <option value="gapUp">仅跳空开盘买入</option>
                 </select>
               </div>
               <div className="space-y-2">
@@ -344,6 +351,21 @@ export default function Backtest() {
                 <Slider value={[maxLimitUp]} min={0} max={300} step={10} onValueChange={([v]) => setMaxLimitUp(v)} />
               </div>
             </div>
+
+            {entryMode !== "close" && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label className="text-xs">买入参考前高 {entryLookbackDays} 日</Label>
+                  <Slider value={[entryLookbackDays]} min={5} max={120} step={5} onValueChange={([v]) => setEntryLookbackDays(v)} />
+                </div>
+                {entryMode === "breakout" && (
+                  <div className="space-y-2">
+                    <Label className="text-xs">突破触发倍数 {entryBreakoutMult.toFixed(3)}</Label>
+                    <Slider value={[entryBreakoutMult]} min={1} max={1.05} step={0.001} onValueChange={([v]) => setEntryBreakoutMult(Number(v.toFixed(3)))} />
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">

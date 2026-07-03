@@ -40,20 +40,31 @@ function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
 }
 
+function entryLookback(cfg: ScreenerConfig): number {
+  return cfg.entryLookbackDays ?? cfg.lookbackDays;
+}
+
+function breakoutMult(cfg: ScreenerConfig): number {
+  return cfg.entryBreakoutMult ?? 1.001;
+}
+
 /**
  * 根据 entryMode 计算实际买入价。
  * - close：T 日收盘价买入（默认回测节奏）。
- * - breakout：跳空高开则按 T 日开盘价买入；否则按前 lookback 日高点 * 1.001 买入，
- *   模拟“股价突破前高时触发条件单”。
+ * - breakout：跳空高开则按 T 日开盘价买入；否则按前高 × 触发倍数买入。
+ * - gapUp：仅当开盘价高于前高时按开盘价买入，否则返回 Infinity（不触发）。
  */
 function computeEntryPrice(
   bar: MarketBar,
   priorLookbackHigh: number,
   cfg: ScreenerConfig,
 ): number {
+  if (cfg.entryMode === "gapUp") {
+    return bar.open > priorLookbackHigh ? bar.open : Infinity;
+  }
   if (cfg.entryMode === "breakout") {
-    const breakoutTrigger = priorLookbackHigh * 1.001;
-    return Math.max(bar.open, breakoutTrigger);
+    const trigger = priorLookbackHigh * breakoutMult(cfg);
+    return Math.max(bar.open, trigger);
   }
   return bar.close;
 }
@@ -217,8 +228,9 @@ function backtestStock(bars: MarketBar[], cfg: ScreenerConfig): BacktestStats {
 
     if (!passesEntryFilters(last, window, trend, cfg)) continue;
 
-    const priorLookbackHigh = Math.max(...bars.slice(Math.max(0, i - cfg.lookbackDays), i).map((b) => b.high));
+    const priorLookbackHigh = Math.max(...bars.slice(Math.max(0, i - entryLookback(cfg)), i).map((b) => b.high));
     const entryPrice = computeEntryPrice(last, priorLookbackHigh, cfg);
+    if (entryPrice > last.high) continue; // 突破价当天未触及，不买入
 
     const next = bars[i + 1];
     const openRet = toPctChange(next.open, entryPrice);
@@ -322,8 +334,9 @@ export function screenCandidates(
     const bodySize = ((last.close - last.open) / last.open) * 100;
     const backtest = backtestStock(bars, cfg);
 
-    const priorLookbackHigh = Math.max(...bars.slice(-cfg.lookbackDays - 1, -1).map((b) => b.high));
+    const priorLookbackHigh = Math.max(...bars.slice(-entryLookback(cfg) - 1, -1).map((b) => b.high));
     const entryPrice = computeEntryPrice(last, priorLookbackHigh, cfg);
+    if (entryPrice > last.high) continue; // 突破价当天未触及，不买入
 
     scored.push({
       ticker,
@@ -459,9 +472,10 @@ export function runWalkForward(
       const nextBar = tickerBarsAll[exitIdx];
 
       const priorLookbackHigh = Math.max(
-        ...tickerBarsAll.slice(Math.max(0, idx - cfg.lookbackDays), idx).map((b) => b.high),
+        ...tickerBarsAll.slice(Math.max(0, idx - entryLookback(cfg)), idx).map((b) => b.high),
       );
       const entryPrice = computeEntryPrice(tBar, priorLookbackHigh, cfg);
+      if (entryPrice > tBar.high) continue; // 突破价当天未触及，不买入
 
       const openReturn = toPctChange(nextBar.open, entryPrice);
       const rawCloseReturn = toPctChange(nextBar.close, entryPrice);
