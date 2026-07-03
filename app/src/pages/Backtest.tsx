@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { ArrowLeft, LineChart, Search, TrendingUp, Activity, BarChart3, PieChart, Loader2, FlaskConical, Lightbulb } from "lucide-react";
+import { ArrowLeft, LineChart, Search, TrendingUp, Activity, BarChart3, PieChart, Loader2, FlaskConical, Lightbulb, Zap, AlertCircle } from "lucide-react";
 import { trpc } from "@/providers/trpc";
 import { toast } from "sonner";
 
@@ -103,6 +103,7 @@ export default function Backtest() {
   const [stopLossPct, setStopLossPct] = useState(-3);
   const [takeProfitPct, setTakeProfitPct] = useState(0);
   const [entryMode, setEntryMode] = useState<"close" | "breakout" | "gapUp">("close");
+  const [todayMode, setTodayMode] = useState<"breakout" | "gapUp" | "close">("breakout");
   const [entryLookbackDays, setEntryLookbackDays] = useState(20);
   const [entryBreakoutMult, setEntryBreakoutMult] = useState(1.001);
   const [weights, setWeights] = useState(DEFAULT_WEIGHTS);
@@ -161,6 +162,36 @@ export default function Backtest() {
     walkForwardInput,
     { enabled: false, retry: false },
   );
+
+  // 今日突破候选：基于当前参数自动加载，但买入方式可独立切换
+  const todayInput = {
+    backtestDays: 240,
+    ...baseInput,
+    entryMode: todayMode,
+  };
+
+  const {
+    data: todayResult,
+    isFetching: isTodayFetching,
+    refetch: refetchToday,
+  } = trpc.momentumPullback.screen.useQuery(todayInput, {
+    enabled: false,
+    retry: false,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  useEffect(() => {
+    refetchToday().catch((e: any) => {
+      toast.error(`今日候选加载失败: ${e?.message || String(e)}`);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    refetchToday().catch((e: any) => {
+      toast.error(`今日候选加载失败: ${e?.message || String(e)}`);
+    });
+  }, [todayMode]);
 
   const runScreen = async () => {
     try {
@@ -257,6 +288,132 @@ export default function Backtest() {
                 </div>
               </div>
             </div>
+          </CardContent>
+        </Card>
+
+        {/* 今日突破候选 */}
+        <Card className="border-amber-100 bg-gradient-to-br from-amber-50/50 to-white">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <CardTitle className="text-base flex items-center gap-2">
+                <Zap className="w-4 h-4 text-amber-500" /> 今日突破候选
+              </CardTitle>
+              <div className="flex items-center gap-2">
+                <select
+                  value={todayMode}
+                  onChange={(e) => setTodayMode(e.target.value as "breakout" | "gapUp" | "close")}
+                  className="h-9 rounded-md border border-input bg-transparent px-2 text-xs"
+                >
+                  <option value="breakout">突破前高买入</option>
+                  <option value="gapUp">仅跳空高开买入</option>
+                  <option value="close">收盘买入</option>
+                </select>
+                <Button onClick={() => refetchToday()} disabled={isTodayFetching} variant="secondary" size="sm" className="gap-1">
+                  {isTodayFetching ? <Loader2 className="w-3 h-3 animate-spin" /> : <Search className="w-3 h-3" />}
+                  刷新
+                </Button>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="rounded-lg bg-white/70 border border-amber-100 p-3 text-sm text-amber-900/80 leading-relaxed flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
+              <div>
+                <span className="font-medium">
+                  {todayMode === "breakout" && "突破前高买入："}
+                  {todayMode === "gapUp" && "仅跳空高开买入："}
+                  {todayMode === "close" && "收盘买入："}
+                </span>
+                {todayMode === "breakout" &&
+                  "今日若开盘价已高于前高，按开盘价成交；否则盘中挂条件单，当股价突破前高 × 1.001 时买入。次日收盘卖出。"}
+                {todayMode === "gapUp" &&
+                  "仅当今日开盘价高于前高时，按开盘价买入；非跳空则放弃。次日收盘卖出。"}
+                {todayMode === "close" &&
+                  "今日收盘时若仍满足新高条件，按收盘价买入。次日收盘卖出。"}
+              </div>
+            </div>
+
+            {todayResult && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>交易日 {todayResult.tradeDate}，共 {todayResult.totalScreened} 只通过初筛</span>
+                  <span>平均评分 {todayResult.avgScore.toFixed(1)}</span>
+                </div>
+                <div className="overflow-x-auto rounded-lg border bg-white">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-10">排名</TableHead>
+                        <TableHead>股票</TableHead>
+                        <TableHead>行业</TableHead>
+                        <TableHead className="text-right">昨收</TableHead>
+                        <TableHead className="text-right">买入参考价</TableHead>
+                        <TableHead className="text-right">距新高%</TableHead>
+                        <TableHead className="text-right">10日涨幅</TableHead>
+                        <TableHead className="text-right">量能比</TableHead>
+                        <TableHead className="text-right">趋势</TableHead>
+                        <TableHead className="text-right">突破</TableHead>
+                        <TableHead className="text-right">总分</TableHead>
+                        <TableHead className="text-right">历史胜率</TableHead>
+                        <TableHead className="text-right">历史均收益</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {todayResult.candidates.map((c, i) => (
+                        <TableRow key={c.ticker}>
+                          <TableCell className="font-medium">{i + 1}</TableCell>
+                          <TableCell>
+                            <div className="font-medium">{c.name || c.ticker}</div>
+                            <div className="text-xs text-muted-foreground">{c.ticker}</div>
+                          </TableCell>
+                          <TableCell className="text-xs">{c.industry || "-"}</TableCell>
+                          <TableCell className="text-right">{c.close.toFixed(2)}</TableCell>
+                          <TableCell className="text-right font-bold text-indigo-600">{c.entryPrice.toFixed(2)}</TableCell>
+                          <TableCell className={`text-right ${Math.abs(c.distanceToHigh) <= 0.1 ? "text-indigo-600 font-medium" : ""}`}>
+                            {formatPct(c.distanceToHigh)}
+                          </TableCell>
+                          <TableCell className={`text-right font-medium ${c.return10d > 0 ? "text-red-500" : "text-emerald-500"}`}>
+                            {formatPct(c.return10d)}
+                          </TableCell>
+                          <TableCell className="text-right">{c.volumeExpansion.toFixed(2)}</TableCell>
+                          <TableCell className="text-right"><ScoreBadge v={c.scores.trend} /></TableCell>
+                          <TableCell className="text-right"><ScoreBadge v={c.scores.breakout} /></TableCell>
+                          <TableCell className="text-right font-bold">{c.totalScore.toFixed(1)}</TableCell>
+                          <TableCell className={`text-right font-medium ${c.backtest.winRateOpen >= 55 ? "text-red-500" : ""}`}>
+                            {c.backtest.winRateOpen.toFixed(1)}%
+                          </TableCell>
+                          <TableCell className={`text-right ${c.backtest.avgReturnOpen > 0 ? "text-red-500" : "text-emerald-500"}`}>
+                            {formatPct(c.backtest.avgReturnOpen)}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                      {todayResult.candidates.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={13} className="text-center text-muted-foreground py-8">
+                            今日无符合条件的突破候选。
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+            )}
+
+            {todayResult && todayResult.candidates.length > 0 && (
+              <div className="rounded-lg border border-indigo-100 bg-indigo-50/30 p-3 text-sm text-indigo-900/80 space-y-1">
+                <div className="font-medium">开盘操作建议</div>
+                <ul className="list-disc list-inside space-y-0.5">
+                  <li>9:15–9:25 观察集合竞价，确认候选股开盘价是否已高于「买入参考价」。</li>
+                  <li>
+                    若开盘价已破买入参考价，可尝试以开盘价或略微追高挂单买入；否则在券商 App 挂
+                    <strong>条件单：价格 ≥ 买入参考价</strong>时买入。
+                  </li>
+                  <li>买入后次日（T+1）收盘前卖出，或提前设置 -3% 止损 / 20% 止盈。</li>
+                  <li>若当日收盘未触发买入条件，则放弃，不要追高。</li>
+                </ul>
+              </div>
+            )}
           </CardContent>
         </Card>
 
