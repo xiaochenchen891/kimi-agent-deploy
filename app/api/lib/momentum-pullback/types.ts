@@ -50,6 +50,12 @@ export interface ScreenerConfig {
   maxAdvancers?: number;
   /** 市场情绪过滤：涨停家数超过此值时跳过当日全部信号 */
   maxLimitUp?: number;
+  /** T+1 开盘跌幅超过此百分比时放弃买入（执行时过滤） */
+  maxT1OpenDropPct?: number;
+  /** T+1 收盘涨幅超过此百分比时放弃买入（执行时过滤） */
+  maxT1CloseReturnPct?: number;
+  /** T+1 收盘跌幅超过此百分比时放弃买入（执行时过滤） */
+  minT1CloseReturnPct?: number;
 }
 
 export interface PatternInfo {

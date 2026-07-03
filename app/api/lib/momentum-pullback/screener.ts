@@ -467,6 +467,32 @@ export function runWalkForward(
         delayedCloseReturn: ((nextNextBar.close - nextBar.close) / nextBar.close) * 100,
         breadth: breadthMap.get(date) || { advancers: 0, decliners: 0, flat: 0, limitUp: 0, limitDown: 0 },
       });
+
+      // 执行时过滤：T+1 开盘跌幅过大则放弃该信号
+      if (
+        cfg.maxT1OpenDropPct !== undefined &&
+        ((nextBar.open - c.close) / c.close) * 100 < -cfg.maxT1OpenDropPct
+      ) {
+        signals.pop();
+        continue;
+      }
+
+      // 执行时过滤：T+1 收盘涨幅/跌幅超出区间则放弃该信号
+      const closeReturn = ((nextBar.close - c.close) / c.close) * 100;
+      if (
+        cfg.maxT1CloseReturnPct !== undefined &&
+        closeReturn > cfg.maxT1CloseReturnPct
+      ) {
+        signals.pop();
+        continue;
+      }
+      if (
+        cfg.minT1CloseReturnPct !== undefined &&
+        closeReturn < cfg.minT1CloseReturnPct
+      ) {
+        signals.pop();
+        continue;
+      }
     }
   }
 

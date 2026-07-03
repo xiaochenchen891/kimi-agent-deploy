@@ -103,23 +103,26 @@ export default function Backtest() {
 
   const [tradeDate, setTradeDate] = useState("");
   const [universeSize, setUniverseSize] = useState(300);
-  const [topCount, setTopCount] = useState(4);
+  const [topCount, setTopCount] = useState(10);
   const [minSlopeAngle, setMinSlopeAngle] = useState(40);
-  const [maxDistanceToMa10, setMaxDistanceToMa10] = useState(6);
-  const [maxUpperShadow, setMaxUpperShadow] = useState(6);
+  const [maxDistanceToMa10, setMaxDistanceToMa10] = useState(8);
+  const [maxUpperShadow, setMaxUpperShadow] = useState(10);
   const [min10DayReturn, setMin10DayReturn] = useState(18);
   const [max10DayReturn, setMax10DayReturn] = useState(80);
   const [weights, setWeights] = useState(DEFAULT_WEIGHTS);
-  const [minPullbackScore, setMinPullbackScore] = useState(0);
-  const [allowedPatterns, setAllowedPatterns] = useState<string[]>([]);
-  const [minVolumeScore, setMinVolumeScore] = useState(0);
-  const [maxVolumeScore, setMaxVolumeScore] = useState(100);
-  const [minDistanceToMa10, setMinDistanceToMa10] = useState(0);
-  const [minTrendScore, setMinTrendScore] = useState(0);
+  const [minPullbackScore, setMinPullbackScore] = useState(45);
+  const [allowedPatterns, setAllowedPatterns] = useState<string[]>(["doji", "small_bull", "fake_bear"]);
+  const [minVolumeScore, setMinVolumeScore] = useState(50);
+  const [maxVolumeScore, setMaxVolumeScore] = useState(70);
+  const [minDistanceToMa10, setMinDistanceToMa10] = useState(6);
+  const [minTrendScore, setMinTrendScore] = useState(60);
   const [minBodySize, setMinBodySize] = useState(0);
   const [maxBodySize, setMaxBodySize] = useState(10);
   const [maxAdvancers, setMaxAdvancers] = useState(10000);
   const [maxLimitUp, setMaxLimitUp] = useState(1000);
+  const [maxT1OpenDropPct, setMaxT1OpenDropPct] = useState(2);
+  const [maxT1CloseReturnPct, setMaxT1CloseReturnPct] = useState(12);
+  const [minT1CloseReturnPct, setMinT1CloseReturnPct] = useState(-4);
 
   const [wfStartDate, setWfStartDate] = useState("20260401");
   const [wfEndDate, setWfEndDate] = useState("20260630");
@@ -152,6 +155,9 @@ export default function Backtest() {
     maxBodySize: maxBodySize < 20 ? maxBodySize : undefined,
     maxAdvancers: maxAdvancers < 10000 ? maxAdvancers : undefined,
     maxLimitUp: maxLimitUp < 1000 ? maxLimitUp : undefined,
+    maxT1OpenDropPct: maxT1OpenDropPct > 0 ? maxT1OpenDropPct : undefined,
+    maxT1CloseReturnPct: maxT1CloseReturnPct < 100 ? maxT1CloseReturnPct : undefined,
+    minT1CloseReturnPct: minT1CloseReturnPct > -100 ? minT1CloseReturnPct : undefined,
   };
 
   const { refetch, isFetching } = trpc.momentumPullback.screen.useQuery(screenInput, {
@@ -180,6 +186,9 @@ export default function Backtest() {
     maxBodySize: maxBodySize < 20 ? maxBodySize : undefined,
     maxAdvancers: maxAdvancers < 10000 ? maxAdvancers : undefined,
     maxLimitUp: maxLimitUp < 1000 ? maxLimitUp : undefined,
+    maxT1OpenDropPct: maxT1OpenDropPct > 0 ? maxT1OpenDropPct : undefined,
+    maxT1CloseReturnPct: maxT1CloseReturnPct < 100 ? maxT1CloseReturnPct : undefined,
+    minT1CloseReturnPct: minT1CloseReturnPct > -100 ? minT1CloseReturnPct : undefined,
   };
 
   const { refetch: refetchWf, isFetching: isWfFetching } = trpc.momentumPullback.walkForward.useQuery(
@@ -209,60 +218,31 @@ export default function Backtest() {
     }
   };
 
-  const applyPreset = (name: "default" | "high-prob" | "ultra" | "momentum") => {
-    if (name === "default") {
-      setMinPullbackScore(0);
-      setAllowedPatterns([]);
-      setMinVolumeScore(0);
-      setMaxVolumeScore(100);
-      setMinDistanceToMa10(0);
-      setMinTrendScore(0);
-      setMinBodySize(0);
-      setMaxBodySize(10);
-      setMaxAdvancers(10000);
-      setMaxLimitUp(1000);
-      setTopCount(4);
-      toast.info("已恢复默认参数");
-    } else if (name === "high-prob") {
-      setMinPullbackScore(80);
-      setAllowedPatterns(["doji"]);
-      setMinVolumeScore(0);
-      setMaxVolumeScore(100);
-      setMinDistanceToMa10(0);
-      setMinTrendScore(0);
-      setMinBodySize(0);
-      setMaxBodySize(10);
-      setTopCount(10);
-      toast.info("已加载高概率模式：回踩分 ≥ 80 且形态为十字星");
-    } else if (name === "ultra") {
-      setMinPullbackScore(60);
-      setAllowedPatterns(["doji", "small_bull"]);
-      setMinVolumeScore(50);
-      setMaxVolumeScore(70);
-      setMinDistanceToMa10(6);
-      setMaxDistanceToMa10(8);
-      setMinTrendScore(65);
-      setMinBodySize(0);
-      setMaxBodySize(10);
-      setMaxAdvancers(10000);
-      setMaxLimitUp(1000);
-      setTopCount(10);
-      toast.info("已加载超优模式：趋势+量能+回踩三维过滤");
-    } else {
-      setMinPullbackScore(55);
-      setAllowedPatterns(["small_bull", "fake_bear"]);
-      setMinVolumeScore(50);
-      setMaxVolumeScore(70);
-      setMinDistanceToMa10(4);
-      setMaxDistanceToMa10(10);
-      setMinTrendScore(65);
-      setMinBodySize(1.5);
-      setMaxBodySize(6);
-      setMaxAdvancers(2000);
-      setMaxLimitUp(150);
-      setTopCount(10);
-      toast.info("已加载强势延续模式：小阳/假阴+高趋势+量能+情绪过滤");
-    }
+  const applyPreset = () => {
+    setUniverseSize(300);
+    setTopCount(10);
+    setMinSlopeAngle(40);
+    setMaxUpperShadow(10);
+    setMin10DayReturn(18);
+    setMax10DayReturn(80);
+    setWeights(DEFAULT_WEIGHTS);
+    setMinPullbackScore(45);
+    setAllowedPatterns(["doji", "small_bull", "fake_bear"]);
+    setMinVolumeScore(50);
+    setMaxVolumeScore(70);
+    setMinDistanceToMa10(6);
+    setMaxDistanceToMa10(8);
+    setMinTrendScore(60);
+    setMaxUpperShadow(10);
+    setMinBodySize(0);
+    setMaxBodySize(10);
+    setMaxAdvancers(10000);
+    setMaxLimitUp(1000);
+    setMaxT1OpenDropPct(2);
+    setMaxT1CloseReturnPct(12);
+    setMinT1CloseReturnPct(-4);
+    setTopCount(10);
+    toast.info("已加载稳健执行模式");
   };
 
   const togglePattern = (key: string, checked: boolean) => {
@@ -332,10 +312,7 @@ export default function Backtest() {
             <div className="flex items-center justify-between flex-wrap gap-3">
               <CardTitle className="text-base flex items-center gap-2"><Search className="w-4 h-4" /> 筛选参数</CardTitle>
               <div className="flex gap-2 flex-wrap">
-                <Button variant="outline" size="sm" onClick={() => applyPreset("default")}>默认 Top4</Button>
-                <Button variant="outline" size="sm" className="border-indigo-200 text-indigo-700 hover:bg-indigo-50" onClick={() => applyPreset("high-prob")}>高概率模式</Button>
-                <Button variant="outline" size="sm" className="border-emerald-200 text-emerald-700 hover:bg-emerald-50" onClick={() => applyPreset("ultra")}>超优模式</Button>
-                <Button variant="outline" size="sm" className="border-amber-200 text-amber-700 hover:bg-amber-50" onClick={() => applyPreset("momentum")}>强势延续</Button>
+                <Button variant="outline" size="sm" className="border-rose-200 text-rose-700 hover:bg-rose-50" onClick={() => applyPreset()}>稳健执行</Button>
               </div>
             </div>
           </CardHeader>
@@ -388,6 +365,23 @@ export default function Backtest() {
               <div className="space-y-2">
                 <Label className="text-xs">市场情绪：涨停家数 ≤ {maxLimitUp < 1000 ? maxLimitUp : "不限"}</Label>
                 <Slider value={[maxLimitUp]} min={0} max={300} step={10} onValueChange={([v]) => setMaxLimitUp(v)} />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label className="text-xs">执行过滤：T+1 开盘跌幅 ≤ {maxT1OpenDropPct > 0 ? `${maxT1OpenDropPct}%` : "不限"}</Label>
+                <Slider value={[maxT1OpenDropPct]} min={0} max={10} step={0.5} onValueChange={([v]) => setMaxT1OpenDropPct(v)} />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">执行过滤：T+1 收盘涨幅 ≤ {maxT1CloseReturnPct < 100 ? `${maxT1CloseReturnPct}%` : "不限"}</Label>
+                <Slider value={[maxT1CloseReturnPct]} min={0} max={20} step={1} onValueChange={([v]) => setMaxT1CloseReturnPct(v)} />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label className="text-xs">执行过滤：T+1 收盘跌幅 ≥ {minT1CloseReturnPct > -100 ? `${minT1CloseReturnPct}%` : "不限"}</Label>
+                <Slider value={[minT1CloseReturnPct]} min={-10} max={0} step={0.5} onValueChange={([v]) => setMinT1CloseReturnPct(v)} />
               </div>
             </div>
 

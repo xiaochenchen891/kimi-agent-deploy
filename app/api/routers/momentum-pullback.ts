@@ -44,6 +44,9 @@ const walkForwardInputSchema = z.object({
   maxBodySize: z.number().min(0).max(20).optional(),
   maxAdvancers: z.number().min(0).max(10000).optional(),
   maxLimitUp: z.number().min(0).max(1000).optional(),
+  maxT1OpenDropPct: z.number().min(0).max(20).optional(),
+  maxT1CloseReturnPct: z.number().min(-20).max(50).optional(),
+  minT1CloseReturnPct: z.number().min(-50).max(20).optional(),
 });
 
 const inputSchema = z.object({
@@ -68,6 +71,9 @@ const inputSchema = z.object({
   maxBodySize: z.number().min(0).max(20).optional(),
   maxAdvancers: z.number().min(0).max(10000).optional(),
   maxLimitUp: z.number().min(0).max(1000).optional(),
+  maxT1OpenDropPct: z.number().min(0).max(20).optional(),
+  maxT1CloseReturnPct: z.number().min(-20).max(50).optional(),
+  minT1CloseReturnPct: z.number().min(-50).max(20).optional(),
 });
 
 async function extendHistoryForCandidates(
