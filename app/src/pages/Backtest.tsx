@@ -11,37 +11,6 @@ import { ArrowLeft, LineChart, Search, TrendingUp, Activity, BarChart3, PieChart
 import { trpc } from "@/providers/trpc";
 import { toast } from "sonner";
 
-interface Candidate {
-  ticker: string;
-  name: string;
-  industry: string;
-  close: number;
-  entryPrice: number;
-  ma5: number;
-  ma10: number;
-  ma20: number;
-  return10d: number;
-  distanceToHigh: number;
-  bodySize: number;
-  volumeExpansion: number;
-  scores: { trend: number; breakout: number; volume: number; sector: number };
-  totalScore: number;
-  backtest: {
-    totalSignals: number;
-    winRateOpen: number;
-    avgReturnOpen: number;
-    maxDrawdownOpen: number;
-    profitLossRatio: number;
-  };
-}
-
-interface ScreenResult {
-  tradeDate: string;
-  totalScreened: number;
-  avgScore: number;
-  candidates: Candidate[];
-}
-
 interface SegmentStats {
   count: number;
   winRateOpen: number;
@@ -87,7 +56,6 @@ const DEFAULT_WEIGHTS = { trend: 0.4, breakout: 0.3, volume: 0.2, sector: 0.1 };
 const formatPct = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(2)}%`;
 
 export default function Backtest() {
-  const [result, setResult] = useState<ScreenResult | null>(null);
   const [wfResult, setWfResult] = useState<WalkForwardResult | null>(null);
 
   const [tradeDate, setTradeDate] = useState("");
@@ -141,17 +109,6 @@ export default function Backtest() {
     maxAdvancers: maxAdvancers < 10000 ? maxAdvancers : undefined,
     maxLimitUp: maxLimitUp < 1000 ? maxLimitUp : undefined,
   };
-
-  const screenInput = {
-    tradeDate: tradeDate || undefined,
-    backtestDays: 240,
-    ...baseInput,
-  };
-
-  const { refetch, isFetching } = trpc.momentumPullback.screen.useQuery(screenInput, {
-    enabled: false,
-    retry: false,
-  });
 
   const walkForwardInput = {
     startDate: wfStartDate,
@@ -208,16 +165,6 @@ export default function Backtest() {
       toast.error(`今日候选加载失败: ${e?.message || String(e)}`);
     });
   }, [todayMode]);
-
-  const runScreen = async () => {
-    try {
-      const { data, error } = await refetch();
-      if (error) throw error;
-      if (data) setResult(data as ScreenResult);
-    } catch (e: any) {
-      toast.error(`筛选失败: ${e.message || String(e)}`);
-    }
-  };
 
   const runWalkForward = async () => {
     try {
@@ -582,10 +529,9 @@ export default function Backtest() {
               {activeFilterDesc}
             </div>
 
-            <Button onClick={runScreen} disabled={isFetching} className="w-full md:w-auto bg-indigo-600 hover:bg-indigo-700">
-              {isFetching ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Search className="w-4 h-4 mr-2" />}
-              {isFetching ? "筛选中（约 10–30 秒）" : "运行筛选"}
-            </Button>
+            <div className="text-xs text-muted-foreground">
+              参数调整会同步影响上方「今日突破候选」和「历史日期开盘回测」。
+            </div>
           </CardContent>
         </Card>
 
@@ -713,109 +659,7 @@ export default function Backtest() {
           </CardContent>
         </Card>
 
-        {/* 结果 */}
-        {result && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <Card>
-                <CardContent className="p-4 flex items-center gap-3">
-                  <CalendarIcon className="w-5 h-5 text-slate-400" />
-                  <div>
-                    <div className="text-xs text-muted-foreground">交易日</div>
-                    <div className="font-semibold">{result.tradeDate}</div>
-                  </div>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="p-4 flex items-center gap-3">
-                  <BarChart3 className="w-5 h-5 text-indigo-400" />
-                  <div>
-                    <div className="text-xs text-muted-foreground">初筛通过</div>
-                    <div className="font-semibold">{result.totalScreened} 只</div>
-                  </div>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="p-4 flex items-center gap-3">
-                  <PieChart className="w-5 h-5 text-emerald-400" />
-                  <div>
-                    <div className="text-xs text-muted-foreground">平均评分</div>
-                    <div className="font-semibold">{result.avgScore.toFixed(1)}</div>
-                  </div>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="p-4 flex items-center gap-3">
-                  <Activity className="w-5 h-5 text-amber-400" />
-                  <div>
-                    <div className="text-xs text-muted-foreground">Top1 次日开盘胜率</div>
-                    <div className="font-semibold">{result.candidates[0]?.backtest.winRateOpen.toFixed(1) ?? "-"}%</div>
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
 
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">候选股票</CardTitle>
-              </CardHeader>
-              <CardContent className="p-0 overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-12">排名</TableHead>
-                      <TableHead>股票</TableHead>
-                      <TableHead>行业</TableHead>
-                      <TableHead className="text-right">10日涨幅</TableHead>
-                      <TableHead className="text-right">收盘</TableHead>
-                      <TableHead className="text-right">距新高%</TableHead>
-                      <TableHead className="text-right">实体%</TableHead>
-                      <TableHead className="text-right">量能比</TableHead>
-                      <TableHead className="text-right">趋势</TableHead>
-                      <TableHead className="text-right">突破</TableHead>
-                      <TableHead className="text-right">量能</TableHead>
-                      <TableHead className="text-right">板块</TableHead>
-                      <TableHead className="text-right">总分</TableHead>
-                      <TableHead className="text-right">胜率</TableHead>
-                      <TableHead className="text-right">均收益</TableHead>
-                      <TableHead className="text-right">信号数</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {result.candidates.map((c, i) => (
-                      <TableRow key={c.ticker}>
-                        <TableCell className="font-medium">{i + 1}</TableCell>
-                        <TableCell>
-                          <div className="font-medium">{c.name || c.ticker}</div>
-                          <div className="text-xs text-muted-foreground">{c.ticker}</div>
-                        </TableCell>
-                        <TableCell className="text-xs">{c.industry || "-"}</TableCell>
-                        <TableCell className={`text-right font-medium ${c.return10d > 0 ? "text-red-500" : "text-emerald-500"}`}>{formatPct(c.return10d)}</TableCell>
-                        <TableCell className="text-right">{c.entryPrice.toFixed(2)}</TableCell>
-                        <TableCell className={`text-right ${Math.abs(c.distanceToHigh) <= 0.1 ? "text-indigo-600 font-medium" : ""}`}>{formatPct(c.distanceToHigh)}</TableCell>
-                        <TableCell className="text-right">{c.bodySize.toFixed(2)}%</TableCell>
-                        <TableCell className="text-right">{c.volumeExpansion.toFixed(2)}</TableCell>
-                        <TableCell className="text-right"><ScoreBadge v={c.scores.trend} /></TableCell>
-                        <TableCell className="text-right"><ScoreBadge v={c.scores.breakout} /></TableCell>
-                        <TableCell className="text-right"><ScoreBadge v={c.scores.volume} /></TableCell>
-                        <TableCell className="text-right"><ScoreBadge v={c.scores.sector} /></TableCell>
-                        <TableCell className="text-right font-bold">{c.totalScore.toFixed(1)}</TableCell>
-                        <TableCell className={`text-right font-medium ${c.backtest.winRateOpen >= 55 ? "text-red-500" : ""}`}>{c.backtest.winRateOpen.toFixed(1)}%</TableCell>
-                        <TableCell className={`text-right ${c.backtest.avgReturnOpen > 0 ? "text-red-500" : "text-emerald-500"}`}>{formatPct(c.backtest.avgReturnOpen)}</TableCell>
-                        <TableCell className="text-right text-xs text-muted-foreground">{c.backtest.totalSignals}</TableCell>
-                      </TableRow>
-                    ))}
-                    {result.candidates.length === 0 && (
-                      <TableRow>
-                        <TableCell colSpan={16} className="text-center text-muted-foreground py-8">暂无符合条件的股票，请放宽参数重试。</TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
-              </CardContent>
-            </Card>
-          </div>
-        )}
       </main>
     </div>
   );
@@ -825,17 +669,6 @@ function ScoreBadge({ v }: { v: number | null }) {
   if (v === null) return <span className="text-slate-300 font-medium">-</span>;
   const color = v >= 70 ? "text-red-500" : v >= 50 ? "text-amber-500" : "text-slate-400";
   return <span className={`${color} font-medium`}>{v}</span>;
-}
-
-function CalendarIcon({ className }: { className?: string }) {
-  return (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
-      <rect width="18" height="18" x="3" y="4" rx="2" ry="2" />
-      <line x1="16" x2="16" y1="2" y2="6" />
-      <line x1="8" x2="8" y1="2" y2="6" />
-      <line x1="3" x2="21" y1="10" y2="10" />
-    </svg>
-  );
 }
 
 function StatCard({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
