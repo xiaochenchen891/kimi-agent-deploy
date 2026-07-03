@@ -1,5 +1,5 @@
 /**
- * 动量回踩选股核心算法
+ * 突破新高选股核心算法
  * 纯函数，便于单元测试。
  */
 
@@ -11,7 +11,6 @@ import type {
   Candidate,
   ScreenResult,
   SubScores,
-  PatternInfo,
   BacktestStats,
   WalkForwardSignal,
   WalkForwardResult,
@@ -41,24 +40,31 @@ function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
 }
 
-export function detectPattern(bar: MarketBar, prevClose: number): PatternInfo {
-  const bodySize = (Math.abs(bar.close - bar.open) / bar.open) * 100;
-  const isBullish = bar.close > bar.open;
-  const isUpDay = bar.close > prevClose;
-
-  if (bodySize < 0.5) return { type: "doji", label: "十字星" };
-  if (isBullish && bodySize < 2.5) return { type: "small_bull", label: "小阳线" };
-  // 假阴线：日内收阴，但实际仍强于昨收（典型洗盘），或回踩均线后收阴企稳
-  if (!isBullish && isUpDay && bodySize >= 0.5 && bodySize <= 4) {
-    return { type: "fake_bear", label: "假阴线" };
+/**
+ * 根据 entryMode 计算实际买入价。
+ * - close：T 日收盘价买入（默认回测节奏）。
+ * - breakout：跳空高开则按 T 日开盘价买入；否则按前 lookback 日高点 * 1.001 买入，
+ *   模拟“股价突破前高时触发条件单”。
+ */
+function computeEntryPrice(
+  bar: MarketBar,
+  priorLookbackHigh: number,
+  cfg: ScreenerConfig,
+): number {
+  if (cfg.entryMode === "breakout") {
+    const breakoutTrigger = priorLookbackHigh * 1.001;
+    return Math.max(bar.open, breakoutTrigger);
   }
-  return { type: "none", label: "-" };
+  return bar.close;
 }
 
-function scoreTrend(
+export function scoreTrend(
   bars: MarketBar[],
   cfg: ScreenerConfig,
 ): { score: number; ma5: number; ma10: number; ma20: number; return10d: number; angle: number } {
+  if (bars.length < 20) {
+    return { score: 0, ma5: 0, ma10: 0, ma20: 0, return10d: 0, angle: 0 };
+  }
   const closes = bars.map((b) => b.close);
   const ma5 = calcMA(closes, 5);
   const ma10 = calcMA(closes, 10);
@@ -105,39 +111,33 @@ function scoreTrend(
   return { score, ma5, ma10, ma20, return10d, angle };
 }
 
-function scorePullback(bar: MarketBar, prevClose: number, ma10: number, cfg: ScreenerConfig): { score: number; details: any; pattern: PatternInfo } {
-  const closeDistance = toPctChange(bar.close, ma10);
-  const lowDistance = toPctChange(bar.low, ma10);
-  // 允许收盘价或最低价回踩 MA10（日内下探后收回也计入）
-  const effectiveDistance = Math.min(Math.abs(closeDistance), Math.abs(lowDistance));
-  const distanceScore = Math.max(0, 100 - (effectiveDistance / cfg.maxDistanceToMa10) * 100);
-
-  const bodySize = (Math.abs(bar.close - bar.open) / bar.open) * 100;
-  const bodyScore = Math.max(0, 100 - (bodySize / cfg.idealBodySize) * 100);
-
-  const bodyTop = Math.max(bar.open, bar.close);
-  const upperShadow = bodyTop === 0 ? 0 : ((bar.high - bodyTop) / bodyTop) * 100;
-  // 上影线评分：在 maxUpperShadow 处仍有 50 分，超过 2*maxUpperShadow 才归零
-  const upperShadowScore = Math.max(0, 100 - (upperShadow / cfg.maxUpperShadow) * 50);
-
-  let patternBonus = 0;
-  const pattern = detectPattern(bar, prevClose);
-  if (pattern.type === "small_bull") patternBonus = 10;
-  if (pattern.type === "fake_bear") patternBonus = 15;
-  if (pattern.type === "doji") patternBonus = 5;
-
-  const score = clamp(distanceScore * 0.4 + bodyScore * 0.25 + upperShadowScore * 0.25 + patternBonus, 0, 100);
-  return { score, details: { distanceToMa10: closeDistance, bodySize, upperShadow }, pattern };
+export function scoreBreakout(
+  bar: MarketBar,
+  bars: MarketBar[],
+  cfg: ScreenerConfig,
+): { score: number; distanceToHigh: number } {
+  const lookbackHigh = Math.max(...bars.slice(-cfg.lookbackDays).map((b) => b.high));
+  const distanceToHigh = toPctChange(bar.close, lookbackHigh);
+  const score = bar.close >= lookbackHigh * 0.999
+    ? 100
+    : Math.max(0, 100 + distanceToHigh * 20);
+  return { score: clamp(score, 0, 100), distanceToHigh };
 }
 
-function scoreVolume(bars: MarketBar[]): number {
+function volumeExpansionRatio(bars: MarketBar[]): number {
   const vols = bars.map((b) => b.vol);
   const vol3 = avg(vols.slice(-3));
   const vol20 = avg(vols.slice(-20));
-  const ratio = vol20 === 0 ? 1 : vol3 / vol20;
-  let score = Math.max(0, 100 - Math.abs(ratio - 1) * 80);
-  if (ratio < 0.5 || ratio > 2.5) score = Math.max(0, score - 20);
-  return score;
+  return vol20 === 0 ? 1 : vol3 / vol20;
+}
+
+export function scoreVolume(bars: MarketBar[]): number {
+  const ratio = volumeExpansionRatio(bars);
+  // 量能扩张得分：ratio >= 1 开始得分，ratio = 1.5 约 80 分，ratio = 2 约 100 分
+  const score = ratio >= 1
+    ? Math.min(100, (ratio - 1) * 100 + 60)
+    : Math.max(0, ratio * 60);
+  return clamp(score, 0, 100);
 }
 
 function scoreSector(industryReturns: Map<string, number>, industry: string): number | null {
@@ -168,8 +168,35 @@ function computeIndustryReturns(
   return result;
 }
 
+function passesEntryFilters(
+  bar: MarketBar,
+  bars: MarketBar[],
+  trend: { score: number; return10d: number },
+  cfg: ScreenerConfig,
+): boolean {
+  if (bars.length < cfg.lookbackDays) return false;
+
+  const lookbackHigh = Math.max(...bars.slice(-cfg.lookbackDays).map((b) => b.high));
+  if (bar.close < lookbackHigh * 0.999) return false;
+
+  const ratio = volumeExpansionRatio(bars);
+  if (ratio < cfg.minVolumeExpansion) return false;
+
+  if (bar.close <= bar.open) return false;
+
+  const bodySize = ((bar.close - bar.open) / bar.open) * 100;
+  if (bodySize < cfg.minBodySize) return false;
+
+  if (trend.return10d < cfg.min10DayReturn || trend.return10d > cfg.max10DayReturn) return false;
+
+  if (trend.score < cfg.minTrendScore) return false;
+
+  return true;
+}
+
 function backtestStock(bars: MarketBar[], cfg: ScreenerConfig): BacktestStats {
-  if (bars.length < 30) {
+  const minHistory = Math.max(30, cfg.lookbackDays + 1);
+  if (bars.length < minHistory) {
     return {
       totalSignals: 0,
       winRateOpen: 0,
@@ -183,22 +210,20 @@ function backtestStock(bars: MarketBar[], cfg: ScreenerConfig): BacktestStats {
 
   const signals: { openRet: number; closeRet: number }[] = [];
 
-  for (let i = 20; i < bars.length - 1; i++) {
+  for (let i = cfg.lookbackDays; i < bars.length - 1; i++) {
     const window = bars.slice(0, i + 1);
     const trend = scoreTrend(window, cfg);
     const last = bars[i];
-    const prevClose = i > 0 ? bars[i - 1].close : last.open;
-    const pullback = scorePullback(last, prevClose, trend.ma10, cfg);
-    const volScore = scoreVolume(window);
 
-    // 触发门槛：趋势分>55、回踩分>55、量能分>35（略宽于实时筛选，增加样本量）
-    if (trend.score < 55 || pullback.score < 55 || volScore < 35) continue;
-    // 收盘价必须在 MA10 附近（低吸核心）
-    if (Math.abs(pullback.details.distanceToMa10) > cfg.maxDistanceToMa10) continue;
+    if (!passesEntryFilters(last, window, trend, cfg)) continue;
+
+    const priorLookbackHigh = Math.max(...bars.slice(Math.max(0, i - cfg.lookbackDays), i).map((b) => b.high));
+    const entryPrice = computeEntryPrice(last, priorLookbackHigh, cfg);
 
     const next = bars[i + 1];
-    const openRet = toPctChange(next.open, last.close);
-    const closeRet = toPctChange(next.close, last.close);
+    const openRet = toPctChange(next.open, entryPrice);
+    const rawCloseRet = toPctChange(next.close, entryPrice);
+    const closeRet = applyStopLossTakeProfit(rawCloseRet, cfg);
     signals.push({ openRet, closeRet });
   }
 
@@ -258,75 +283,61 @@ export function screenCandidates(
   // 2. 计算每只股票评分
   const scored: Candidate[] = [];
   for (const [ticker, bars] of tickerBars) {
-    if (bars.length < 20) continue;
+    if (bars.length < cfg.lookbackDays) continue;
 
     const trend = scoreTrend(bars, cfg);
-    if (trend.return10d < cfg.min10DayReturn || trend.angle < cfg.minSlopeAngle * 0.55) continue;
+    if (trend.return10d < cfg.min10DayReturn || trend.return10d > cfg.max10DayReturn) continue;
 
     const last = bars[bars.length - 1];
-    const prevClose = bars.length > 1 ? bars[bars.length - 2].close : last.open;
-    const pullback = scorePullback(last, prevClose, trend.ma10, cfg);
+    if (!passesEntryFilters(last, bars, trend, cfg)) continue;
+
+    const breakout = scoreBreakout(last, bars, cfg);
     const volScore = scoreVolume(bars);
     const sectorScore = scoreSector(industryReturns, industries.get(ticker) || "");
 
     const subScores: SubScores = {
       trend: Math.round(trend.score),
-      pullback: Math.round(pullback.score),
+      breakout: Math.round(breakout.score),
       volume: Math.round(volScore),
       sector: sectorScore === null ? null : Math.round(sectorScore),
     };
 
-    // 行业分缺失时，将其权重按比例分配给趋势/回踩/量能
+    // 行业分缺失时，将其权重按比例分配给趋势/突破/量能
     const hasSector = subScores.sector !== null;
     const activeWeights = hasSector
       ? cfg.weights
       : {
-          trend: cfg.weights.trend + cfg.weights.sector * (cfg.weights.trend / (cfg.weights.trend + cfg.weights.pullback + cfg.weights.volume)),
-          pullback: cfg.weights.pullback + cfg.weights.sector * (cfg.weights.pullback / (cfg.weights.trend + cfg.weights.pullback + cfg.weights.volume)),
-          volume: cfg.weights.volume + cfg.weights.sector * (cfg.weights.volume / (cfg.weights.trend + cfg.weights.pullback + cfg.weights.volume)),
+          trend: cfg.weights.trend + cfg.weights.sector * (cfg.weights.trend / (cfg.weights.trend + cfg.weights.breakout + cfg.weights.volume)),
+          breakout: cfg.weights.breakout + cfg.weights.sector * (cfg.weights.breakout / (cfg.weights.trend + cfg.weights.breakout + cfg.weights.volume)),
+          volume: cfg.weights.volume + cfg.weights.sector * (cfg.weights.volume / (cfg.weights.trend + cfg.weights.breakout + cfg.weights.volume)),
           sector: 0,
         };
 
     const totalScore =
       subScores.trend * activeWeights.trend +
-      subScores.pullback * activeWeights.pullback +
+      subScores.breakout * activeWeights.breakout +
       subScores.volume * activeWeights.volume +
       (subScores.sector ?? 0) * activeWeights.sector;
 
-    const pattern = pullback.pattern;
-    // 核心约束：收盘价落在 MA10 附近，且不能是纯粹无形态的 K 线
-    if (Math.abs(pullback.details.distanceToMa10) > cfg.maxDistanceToMa10) {
-      continue;
-    }
-    if (cfg.minDistanceToMa10 !== undefined && Math.abs(pullback.details.distanceToMa10) < cfg.minDistanceToMa10) {
-      continue;
-    }
-    if (pattern.type === "none" && pullback.score < 50) continue;
-
-    // 高概率模式过滤
-    if (cfg.minPullbackScore !== undefined && pullback.score < cfg.minPullbackScore) continue;
-    if (cfg.allowedPatterns !== undefined && !cfg.allowedPatterns.includes(pattern.type)) continue;
-    if (cfg.minVolumeScore !== undefined && volScore < cfg.minVolumeScore) continue;
-    if (cfg.maxVolumeScore !== undefined && volScore > cfg.maxVolumeScore) continue;
-    if (cfg.minTrendScore !== undefined && trend.score < cfg.minTrendScore) continue;
-    if (cfg.minBodySize !== undefined && pullback.details.bodySize < cfg.minBodySize) continue;
-    if (cfg.maxBodySize !== undefined && pullback.details.bodySize > cfg.maxBodySize) continue;
-
+    const bodySize = ((last.close - last.open) / last.open) * 100;
     const backtest = backtestStock(bars, cfg);
+
+    const priorLookbackHigh = Math.max(...bars.slice(-cfg.lookbackDays - 1, -1).map((b) => b.high));
+    const entryPrice = computeEntryPrice(last, priorLookbackHigh, cfg);
 
     scored.push({
       ticker,
       name: names.get(ticker) || ticker,
       industry: industries.get(ticker) || "-",
       close: last.close,
+      entryPrice,
       ma5: trend.ma5,
       ma10: trend.ma10,
       ma20: trend.ma20,
       return10d: Number(trend.return10d.toFixed(2)),
-      distanceToMa10: Number(pullback.details.distanceToMa10.toFixed(2)),
-      bodySize: Number(pullback.details.bodySize.toFixed(2)),
-      upperShadow: Number(pullback.details.upperShadow.toFixed(2)),
-      pattern,
+      distanceToHigh: Number(breakout.distanceToHigh.toFixed(2)),
+      bodySize: Number(bodySize.toFixed(2)),
+      volumeExpansion: Number(volumeExpansionRatio(bars).toFixed(2)),
       scores: subScores,
       totalScore: Number(totalScore.toFixed(2)),
       backtest,
@@ -391,6 +402,12 @@ function bucketBy(
   return result;
 }
 
+function applyStopLossTakeProfit(rawReturn: number, cfg: ScreenerConfig): number {
+  if (rawReturn < cfg.stopLossPct) return cfg.stopLossPct;
+  if (cfg.takeProfitPct > 0 && rawReturn > cfg.takeProfitPct) return cfg.takeProfitPct;
+  return rawReturn;
+}
+
 export function runWalkForward(
   allBars: Map<string, MarketBar[]>,
   names: Map<string, string>,
@@ -413,10 +430,9 @@ export function runWalkForward(
 
   const signals: WalkForwardSignal[] = [];
 
-  for (let di = 0; di < tradeDates.length - 2; di++) {
+  for (let di = 0; di < tradeDates.length - 1; di++) {
     const date = tradeDates[di];
     const exitDate = tradeDates[di + 1];
-    const exitDate2 = tradeDates[di + 2];
     cfg.tradeDate = date;
 
     // 构建截至 date 的 bars
@@ -436,63 +452,41 @@ export function runWalkForward(
       const tickerBarsAll = allBars.get(c.ticker);
       const idxMap = dateIndexMap.get(c.ticker);
       if (!tickerBarsAll || !idxMap) continue;
+      const idx = idxMap.get(date);
       const exitIdx = idxMap.get(exitDate);
-      const exit2Idx = idxMap.get(exitDate2);
-      if (exitIdx === undefined || exit2Idx === undefined) continue;
+      if (idx === undefined || exitIdx === undefined) continue;
+      const tBar = tickerBarsAll[idx];
       const nextBar = tickerBarsAll[exitIdx];
-      const nextNextBar = tickerBarsAll[exit2Idx];
+
+      const priorLookbackHigh = Math.max(
+        ...tickerBarsAll.slice(Math.max(0, idx - cfg.lookbackDays), idx).map((b) => b.high),
+      );
+      const entryPrice = computeEntryPrice(tBar, priorLookbackHigh, cfg);
+
+      const openReturn = toPctChange(nextBar.open, entryPrice);
+      const rawCloseReturn = toPctChange(nextBar.close, entryPrice);
+      const closeReturn = applyStopLossTakeProfit(rawCloseReturn, cfg);
 
       signals.push({
         date,
         exitDate,
-        exitDate2,
         ticker: c.ticker,
         name: c.name,
         industry: c.industry,
         close: c.close,
         nextOpen: nextBar.open,
         nextClose: nextBar.close,
-        nextNextOpen: nextNextBar.open,
-        nextNextClose: nextNextBar.close,
         return10d: c.return10d,
-        distanceToMa10: c.distanceToMa10,
+        distanceToHigh: c.distanceToHigh,
         bodySize: c.bodySize,
-        upperShadow: c.upperShadow,
-        pattern: c.pattern,
+        volumeExpansion: c.volumeExpansion,
         scores: c.scores,
         totalScore: c.totalScore,
-        openReturn: ((nextBar.open - c.close) / c.close) * 100,
-        closeReturn: ((nextBar.close - c.close) / c.close) * 100,
-        delayedOpenReturn: ((nextNextBar.open - nextBar.close) / nextBar.close) * 100,
-        delayedCloseReturn: ((nextNextBar.close - nextBar.close) / nextBar.close) * 100,
+        entryPrice,
+        openReturn,
+        closeReturn,
         breadth: breadthMap.get(date) || { advancers: 0, decliners: 0, flat: 0, limitUp: 0, limitDown: 0 },
       });
-
-      // 执行时过滤：T+1 开盘跌幅过大则放弃该信号
-      if (
-        cfg.maxT1OpenDropPct !== undefined &&
-        ((nextBar.open - c.close) / c.close) * 100 < -cfg.maxT1OpenDropPct
-      ) {
-        signals.pop();
-        continue;
-      }
-
-      // 执行时过滤：T+1 收盘涨幅/跌幅超出区间则放弃该信号
-      const closeReturn = ((nextBar.close - c.close) / c.close) * 100;
-      if (
-        cfg.maxT1CloseReturnPct !== undefined &&
-        closeReturn > cfg.maxT1CloseReturnPct
-      ) {
-        signals.pop();
-        continue;
-      }
-      if (
-        cfg.minT1CloseReturnPct !== undefined &&
-        closeReturn < cfg.minT1CloseReturnPct
-      ) {
-        signals.pop();
-        continue;
-      }
     }
   }
 
@@ -500,23 +494,10 @@ export function runWalkForward(
     params: cfg,
     totalSignals: signals.length,
     overall: segmentStats(signals),
-    delayedOverall: segmentStats(
-      signals.map((s) => ({ ...s, openReturn: s.delayedOpenReturn, closeReturn: s.delayedCloseReturn })),
-    ),
-    byPattern: Object.fromEntries(
-      ["small_bull", "fake_bear", "doji", "none"].map((type) => [
-        type,
-        segmentStats(signals.filter((s) => s.pattern.type === type)),
-      ]),
-    ),
     byScoreRange: bucketBy(signals, (s) => s.totalScore, [0, 50, 60, 70, 80, 100]),
     byTrendScore: bucketBy(signals, (s) => s.scores.trend, [0, 50, 60, 70, 80, 100]),
-    byPullbackScore: bucketBy(signals, (s) => s.scores.pullback, [0, 50, 60, 70, 80, 100]),
-    byDistanceToMa10: bucketBy(
-      signals,
-      (s) => Math.abs(s.distanceToMa10),
-      [0, 2, 4, 6, 8, 10, 100],
-    ),
+    byBreakoutScore: bucketBy(signals, (s) => s.scores.breakout, [0, 50, 60, 70, 80, 100]),
+    byDistanceToHigh: bucketBy(signals, (s) => Math.abs(s.distanceToHigh), [0, 0.1, 0.5, 1, 2, 5, 100]),
     byReturn10d: bucketBy(signals, (s) => s.return10d, [0, 15, 25, 35, 50, 200]),
     signals,
   };

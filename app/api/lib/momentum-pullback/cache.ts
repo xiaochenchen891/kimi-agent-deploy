@@ -35,6 +35,7 @@ export function getCachedMarketDaily(date: string): any[] | undefined {
 }
 
 export function setCachedMarketDaily(date: string, items: any[]): void {
+  if (!items || items.length === 0) return;
   const path = marketCachePath(date);
   try {
     writeFileSync(path, JSON.stringify(items));
@@ -56,6 +57,7 @@ export function getCachedStockDaily(ticker: string, startDate: string, endDate: 
 }
 
 export function setCachedStockDaily(ticker: string, startDate: string, endDate: string, items: any[]): void {
+  if (!items || items.length === 0) return;
   const path = stockCachePath(ticker, startDate, endDate);
   try {
     writeFileSync(path, JSON.stringify(items));

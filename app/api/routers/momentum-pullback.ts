@@ -1,5 +1,5 @@
 /**
- * 动量回踩选股路由
+ * 突破新高选股路由
  */
 
 import { z } from "zod";
@@ -17,63 +17,39 @@ import type { ScreenerConfig, MarketBar } from "../lib/momentum-pullback/types";
 
 const weightsSchema = z.object({
   trend: z.number().min(0).max(1).default(0.4),
-  pullback: z.number().min(0).max(1).default(0.3),
+  breakout: z.number().min(0).max(1).default(0.3),
   volume: z.number().min(0).max(1).default(0.2),
   sector: z.number().min(0).max(1).default(0.1),
-}).default({ trend: 0.4, pullback: 0.3, volume: 0.2, sector: 0.1 });
+}).default({ trend: 0.4, breakout: 0.3, volume: 0.2, sector: 0.1 });
+
+const baseParamsSchema = {
+  universeSize: z.number().min(50).max(1000).default(300),
+  topCount: z.number().min(1).max(100).default(10),
+  minSlopeAngle: z.number().min(20).max(80).default(40),
+  lookbackDays: z.number().min(5).max(120).default(20),
+  minVolumeExpansion: z.number().min(1).max(10).default(1.2),
+  minBodySize: z.number().min(0).max(20).default(2),
+  min10DayReturn: z.number().min(5).max(50).default(18),
+  max10DayReturn: z.number().min(30).max(150).default(80),
+  minTrendScore: z.number().min(0).max(100).default(60),
+  stopLossPct: z.number().min(-20).max(0).default(-3),
+  takeProfitPct: z.number().min(0).max(50).default(0),
+  entryMode: z.enum(["close", "breakout"]).default("close"),
+  weights: weightsSchema,
+  maxAdvancers: z.number().min(0).max(10000).optional(),
+  maxLimitUp: z.number().min(0).max(1000).optional(),
+};
 
 const walkForwardInputSchema = z.object({
   startDate: z.string(),
   endDate: z.string(),
-  universeSize: z.number().min(50).max(1000).default(300),
-  topCount: z.number().min(1).max(100).default(4),
-  minSlopeAngle: z.number().min(20).max(80).default(40),
-  maxDistanceToMa10: z.number().min(0.5).max(20).default(6),
-  idealBodySize: z.number().min(0.5).max(5).default(2),
-  maxUpperShadow: z.number().min(0.5).max(10).default(6),
-  min10DayReturn: z.number().min(5).max(50).default(18),
-  max10DayReturn: z.number().min(30).max(150).default(80),
-  weights: weightsSchema,
-  minPullbackScore: z.number().min(0).max(100).optional(),
-  allowedPatterns: z.array(z.enum(["small_bull", "fake_bear", "doji", "strong_trend", "none"])).optional(),
-  minVolumeScore: z.number().min(0).max(100).optional(),
-  maxVolumeScore: z.number().min(0).max(100).optional(),
-  minDistanceToMa10: z.number().min(0).max(20).optional(),
-  minTrendScore: z.number().min(0).max(100).optional(),
-  minBodySize: z.number().min(0).max(20).optional(),
-  maxBodySize: z.number().min(0).max(20).optional(),
-  maxAdvancers: z.number().min(0).max(10000).optional(),
-  maxLimitUp: z.number().min(0).max(1000).optional(),
-  maxT1OpenDropPct: z.number().min(0).max(20).optional(),
-  maxT1CloseReturnPct: z.number().min(-20).max(50).optional(),
-  minT1CloseReturnPct: z.number().min(-50).max(20).optional(),
+  ...baseParamsSchema,
 });
 
 const inputSchema = z.object({
   tradeDate: z.string().optional(),
-  universeSize: z.number().min(50).max(1000).default(300),
-  topCount: z.number().min(1).max(100).default(4),
-  minSlopeAngle: z.number().min(20).max(80).default(40),
-  maxDistanceToMa10: z.number().min(0.5).max(20).default(6),
-  idealBodySize: z.number().min(0.5).max(5).default(2),
-  maxUpperShadow: z.number().min(0.5).max(10).default(6),
-  min10DayReturn: z.number().min(5).max(50).default(18),
-  max10DayReturn: z.number().min(30).max(150).default(80),
-  weights: weightsSchema,
   backtestDays: z.number().min(60).max(500).default(240),
-  minPullbackScore: z.number().min(0).max(100).optional(),
-  allowedPatterns: z.array(z.enum(["small_bull", "fake_bear", "doji", "strong_trend", "none"])).optional(),
-  minVolumeScore: z.number().min(0).max(100).optional(),
-  maxVolumeScore: z.number().min(0).max(100).optional(),
-  minDistanceToMa10: z.number().min(0).max(20).optional(),
-  minTrendScore: z.number().min(0).max(100).optional(),
-  minBodySize: z.number().min(0).max(20).optional(),
-  maxBodySize: z.number().min(0).max(20).optional(),
-  maxAdvancers: z.number().min(0).max(10000).optional(),
-  maxLimitUp: z.number().min(0).max(1000).optional(),
-  maxT1OpenDropPct: z.number().min(0).max(20).optional(),
-  maxT1CloseReturnPct: z.number().min(-20).max(50).optional(),
-  minT1CloseReturnPct: z.number().min(-50).max(20).optional(),
+  ...baseParamsSchema,
 });
 
 async function extendHistoryForCandidates(

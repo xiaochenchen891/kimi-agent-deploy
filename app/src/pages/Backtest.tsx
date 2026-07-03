@@ -16,15 +16,15 @@ interface Candidate {
   name: string;
   industry: string;
   close: number;
+  entryPrice: number;
   ma5: number;
   ma10: number;
   ma20: number;
   return10d: number;
-  distanceToMa10: number;
+  distanceToHigh: number;
   bodySize: number;
-  upperShadow: number;
-  pattern: { type: string; label: string };
-  scores: { trend: number; pullback: number; volume: number; sector: number };
+  volumeExpansion: number;
+  scores: { trend: number; breakout: number; volume: number; sector: number };
   totalScore: number;
   backtest: {
     totalSignals: number;
@@ -54,48 +54,37 @@ interface SegmentStats {
 interface WalkForwardSignal {
   date: string;
   exitDate: string;
-  exitDate2: string;
   ticker: string;
   name: string;
   industry: string;
   close: number;
+  entryPrice: number;
   nextOpen: number;
   nextClose: number;
-  nextNextOpen: number;
-  nextNextClose: number;
-  pattern: { type: string; label: string };
-  scores: { trend: number; pullback: number; volume: number; sector: number };
+  return10d: number;
+  scores: { trend: number; breakout: number; volume: number; sector: number };
   totalScore: number;
-  distanceToMa10: number;
+  distanceToHigh: number;
+  volumeExpansion: number;
   openReturn: number;
   closeReturn: number;
-  delayedOpenReturn: number;
-  delayedCloseReturn: number;
 }
 
 interface WalkForwardResult {
-  params: any;
+  params: object;
   totalSignals: number;
   overall: SegmentStats;
-  delayedOverall: SegmentStats;
-  byPattern: Record<string, SegmentStats>;
   byScoreRange: { range: string; stats: SegmentStats }[];
   byTrendScore: { range: string; stats: SegmentStats }[];
-  byPullbackScore: { range: string; stats: SegmentStats }[];
-  byDistanceToMa10: { range: string; stats: SegmentStats }[];
+  byBreakoutScore: { range: string; stats: SegmentStats }[];
+  byDistanceToHigh: { range: string; stats: SegmentStats }[];
   byReturn10d: { range: string; stats: SegmentStats }[];
   signals: WalkForwardSignal[];
 }
 
-const DEFAULT_WEIGHTS = { trend: 0.4, pullback: 0.3, volume: 0.2, sector: 0.1 };
+const DEFAULT_WEIGHTS = { trend: 0.4, breakout: 0.3, volume: 0.2, sector: 0.1 };
 
 const formatPct = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(2)}%`;
-
-const PATTERN_OPTIONS = [
-  { key: "doji", label: "十字星" },
-  { key: "small_bull", label: "小阳线" },
-  { key: "fake_bear", label: "假阴线" },
-];
 
 export default function Backtest() {
   const [result, setResult] = useState<ScreenResult | null>(null);
@@ -104,25 +93,19 @@ export default function Backtest() {
   const [tradeDate, setTradeDate] = useState("");
   const [universeSize, setUniverseSize] = useState(300);
   const [topCount, setTopCount] = useState(10);
+  const [lookbackDays, setLookbackDays] = useState(20);
   const [minSlopeAngle, setMinSlopeAngle] = useState(40);
-  const [maxDistanceToMa10, setMaxDistanceToMa10] = useState(8);
-  const [maxUpperShadow, setMaxUpperShadow] = useState(10);
+  const [minVolumeExpansion, setMinVolumeExpansion] = useState(1.2);
+  const [minBodySize, setMinBodySize] = useState(2);
   const [min10DayReturn, setMin10DayReturn] = useState(18);
   const [max10DayReturn, setMax10DayReturn] = useState(80);
-  const [weights, setWeights] = useState(DEFAULT_WEIGHTS);
-  const [minPullbackScore, setMinPullbackScore] = useState(45);
-  const [allowedPatterns, setAllowedPatterns] = useState<string[]>(["doji", "small_bull", "fake_bear"]);
-  const [minVolumeScore, setMinVolumeScore] = useState(50);
-  const [maxVolumeScore, setMaxVolumeScore] = useState(70);
-  const [minDistanceToMa10, setMinDistanceToMa10] = useState(6);
   const [minTrendScore, setMinTrendScore] = useState(60);
-  const [minBodySize, setMinBodySize] = useState(0);
-  const [maxBodySize, setMaxBodySize] = useState(10);
+  const [stopLossPct, setStopLossPct] = useState(-3);
+  const [takeProfitPct, setTakeProfitPct] = useState(0);
+  const [entryMode, setEntryMode] = useState<"close" | "breakout">("close");
+  const [weights, setWeights] = useState(DEFAULT_WEIGHTS);
   const [maxAdvancers, setMaxAdvancers] = useState(10000);
   const [maxLimitUp, setMaxLimitUp] = useState(1000);
-  const [maxT1OpenDropPct, setMaxT1OpenDropPct] = useState(2);
-  const [maxT1CloseReturnPct, setMaxT1CloseReturnPct] = useState(12);
-  const [minT1CloseReturnPct, setMinT1CloseReturnPct] = useState(-4);
 
   const [wfStartDate, setWfStartDate] = useState("20260401");
   const [wfEndDate, setWfEndDate] = useState("20260630");
@@ -130,34 +113,33 @@ export default function Backtest() {
   const totalWeight = Object.values(weights).reduce((a, b) => a + b, 0);
   const normalizedWeights = {
     trend: weights.trend / totalWeight,
-    pullback: weights.pullback / totalWeight,
+    breakout: weights.breakout / totalWeight,
     volume: weights.volume / totalWeight,
     sector: weights.sector / totalWeight,
   };
 
-  const screenInput = {
-    tradeDate: tradeDate || undefined,
+  const baseInput = {
     universeSize,
     topCount,
+    lookbackDays,
     minSlopeAngle,
-    maxDistanceToMa10,
-    maxUpperShadow,
+    minVolumeExpansion,
+    minBodySize,
     min10DayReturn,
     max10DayReturn,
+    minTrendScore,
+    stopLossPct,
+    takeProfitPct,
+    entryMode,
     weights: normalizedWeights,
-    minPullbackScore: minPullbackScore > 0 ? minPullbackScore : undefined,
-    allowedPatterns: allowedPatterns.length > 0 ? (allowedPatterns as any) : undefined,
-    minVolumeScore: minVolumeScore > 0 ? minVolumeScore : undefined,
-    maxVolumeScore: maxVolumeScore < 100 ? maxVolumeScore : undefined,
-    minDistanceToMa10: minDistanceToMa10 > 0 ? minDistanceToMa10 : undefined,
-    minTrendScore: minTrendScore > 0 ? minTrendScore : undefined,
-    minBodySize: minBodySize > 0 ? minBodySize : undefined,
-    maxBodySize: maxBodySize < 20 ? maxBodySize : undefined,
     maxAdvancers: maxAdvancers < 10000 ? maxAdvancers : undefined,
     maxLimitUp: maxLimitUp < 1000 ? maxLimitUp : undefined,
-    maxT1OpenDropPct: maxT1OpenDropPct > 0 ? maxT1OpenDropPct : undefined,
-    maxT1CloseReturnPct: maxT1CloseReturnPct < 100 ? maxT1CloseReturnPct : undefined,
-    minT1CloseReturnPct: minT1CloseReturnPct > -100 ? minT1CloseReturnPct : undefined,
+  };
+
+  const screenInput = {
+    tradeDate: tradeDate || undefined,
+    backtestDays: 240,
+    ...baseInput,
   };
 
   const { refetch, isFetching } = trpc.momentumPullback.screen.useQuery(screenInput, {
@@ -168,27 +150,7 @@ export default function Backtest() {
   const walkForwardInput = {
     startDate: wfStartDate,
     endDate: wfEndDate,
-    universeSize,
-    topCount,
-    minSlopeAngle,
-    maxDistanceToMa10,
-    maxUpperShadow,
-    min10DayReturn,
-    max10DayReturn,
-    weights: normalizedWeights,
-    minPullbackScore: minPullbackScore > 0 ? minPullbackScore : undefined,
-    allowedPatterns: allowedPatterns.length > 0 ? (allowedPatterns as any) : undefined,
-    minVolumeScore: minVolumeScore > 0 ? minVolumeScore : undefined,
-    maxVolumeScore: maxVolumeScore < 100 ? maxVolumeScore : undefined,
-    minDistanceToMa10: minDistanceToMa10 > 0 ? minDistanceToMa10 : undefined,
-    minTrendScore: minTrendScore > 0 ? minTrendScore : undefined,
-    minBodySize: minBodySize > 0 ? minBodySize : undefined,
-    maxBodySize: maxBodySize < 20 ? maxBodySize : undefined,
-    maxAdvancers: maxAdvancers < 10000 ? maxAdvancers : undefined,
-    maxLimitUp: maxLimitUp < 1000 ? maxLimitUp : undefined,
-    maxT1OpenDropPct: maxT1OpenDropPct > 0 ? maxT1OpenDropPct : undefined,
-    maxT1CloseReturnPct: maxT1CloseReturnPct < 100 ? maxT1CloseReturnPct : undefined,
-    minT1CloseReturnPct: minT1CloseReturnPct > -100 ? minT1CloseReturnPct : undefined,
+    ...baseInput,
   };
 
   const { refetch: refetchWf, isFetching: isWfFetching } = trpc.momentumPullback.walkForward.useQuery(
@@ -206,8 +168,6 @@ export default function Backtest() {
     }
   };
 
-  const formatPct = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(2)}%`;
-
   const runWalkForward = async () => {
     try {
       const { data, error } = await refetchWf();
@@ -221,42 +181,32 @@ export default function Backtest() {
   const applyPreset = () => {
     setUniverseSize(300);
     setTopCount(10);
+    setLookbackDays(20);
     setMinSlopeAngle(40);
-    setMaxUpperShadow(10);
+    setMinVolumeExpansion(1.2);
+    setMinBodySize(2);
     setMin10DayReturn(18);
     setMax10DayReturn(80);
-    setWeights(DEFAULT_WEIGHTS);
-    setMinPullbackScore(45);
-    setAllowedPatterns(["doji", "small_bull", "fake_bear"]);
-    setMinVolumeScore(50);
-    setMaxVolumeScore(70);
-    setMinDistanceToMa10(6);
-    setMaxDistanceToMa10(8);
     setMinTrendScore(60);
-    setMaxUpperShadow(10);
-    setMinBodySize(0);
-    setMaxBodySize(10);
+    setStopLossPct(-3);
+    setTakeProfitPct(0);
+    setEntryMode("close");
+    setWeights(DEFAULT_WEIGHTS);
     setMaxAdvancers(10000);
     setMaxLimitUp(1000);
-    setMaxT1OpenDropPct(2);
-    setMaxT1CloseReturnPct(12);
-    setMinT1CloseReturnPct(-4);
-    setTopCount(10);
-    toast.info("已加载稳健执行模式");
-  };
-
-  const togglePattern = (key: string, checked: boolean) => {
-    if (checked) setAllowedPatterns([...allowedPatterns, key]);
-    else setAllowedPatterns(allowedPatterns.filter((x) => x !== key));
+    toast.info("已加载突破新高默认参数");
   };
 
   const activeFilterDesc = [
-    minPullbackScore > 0 ? `回踩分≥${minPullbackScore}` : "",
-    allowedPatterns.length > 0 ? `形态=${allowedPatterns.map((k) => PATTERN_OPTIONS.find((p) => p.key === k)?.label || k).join(",")}` : "",
-    minVolumeScore > 0 || maxVolumeScore < 100 ? `量能分${minVolumeScore}-${maxVolumeScore}` : "",
-    minDistanceToMa10 > 0 ? `距MA10≥${minDistanceToMa10}%` : "",
-    minTrendScore > 0 ? `趋势分≥${minTrendScore}` : "",
-    minBodySize > 0 || maxBodySize < 20 ? `实体${minBodySize}-${maxBodySize}%` : "",
+    `lookback=${lookbackDays}`,
+    `斜率角≥${minSlopeAngle}°`,
+    `量能比≥${minVolumeExpansion}`,
+    `实体≥${minBodySize}%`,
+    `10日涨幅${min10DayReturn}-${max10DayReturn}%`,
+    `趋势分≥${minTrendScore}`,
+    `止损${stopLossPct}%`,
+    takeProfitPct > 0 ? `止盈${takeProfitPct}%` : "",
+    entryMode === "breakout" ? "突破买入" : "收盘买入",
     maxAdvancers < 10000 ? `上涨家数≤${maxAdvancers}` : "",
     maxLimitUp < 1000 ? `涨停≤${maxLimitUp}` : "",
   ].filter(Boolean).join(" + ") || "无额外过滤";
@@ -268,8 +218,8 @@ export default function Backtest() {
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-3">
               <LineChart className="w-7 h-7 text-indigo-500" />
-              <h1 className="text-xl font-bold">动量回踩回测系统</h1>
-              <Badge variant="outline" className="text-xs">45°均线低吸</Badge>
+              <h1 className="text-xl font-bold">突破新高回测系统</h1>
+              <Badge variant="outline" className="text-xs">T收盘买入 → T+1收盘卖出</Badge>
             </div>
             <Link to="/" className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-medium flex items-center gap-1 transition">
               <ArrowLeft className="w-4 h-4" /> 返回首页
@@ -286,20 +236,18 @@ export default function Backtest() {
               <TrendingUp className="w-4 h-4" /> 策略思路
             </h2>
             <p className="text-sm text-indigo-800/80 leading-relaxed">
-              在 10 日涨幅靠前的强势股中，寻找沿 5 日均线以较大斜率上涨、但近期未出现连续涨停的个股；
-              当股价回踩 10 日均线并出现小阳线或假阴线等缩量企稳形态时，下午低吸，次日 10 点前卖出。
-              系统会对候选股进行趋势 / 回踩 / 量能 / 板块 四维评分，并统计历史上相同形态次日开盘上涨的概率。
+              在 10 日涨幅靠前的强势股中，寻找收盘价创近 N 日新高、量能显著放大、收出阳线且实体较大的标的；
+              于 T 日收盘买入，T+1 日收盘卖出。系统会对候选股进行趋势 / 突破 / 量能 / 板块 四维评分，
+              并统计历史上相同条件的次日表现。
             </p>
             <div className="rounded-lg bg-white/70 border border-indigo-100 p-3 text-sm text-indigo-900/80 leading-relaxed">
               <div className="flex items-start gap-2">
                 <Lightbulb className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
                 <div>
                   <span className="font-medium">如何获取高概率信号：</span>
-                  默认 Top4 综合评分 already 过滤了最强势标的。若只想看历史表现最好的细分组合，可勾选
-                  <span className="font-semibold text-indigo-700">「最小回踩分 80」+「十字星」</span>，
-                  系统会返回全市场中同时满足这两个条件的最高分个股。由于该过滤在排序前生效，信号数量会明显增加；
-                  若希望复刻“默认 Top4 中再挑十字星+高回踩分”的更高胜率，建议先用默认参数运行，再在结果表中手动挑选
-                  <span className="font-semibold">形态=十字星且回踩分≥80</span> 的个股。
+                  默认 Top10 综合评分已过滤最强势标的。若希望提高胜率，可适当收紧
+                  <span className="font-semibold text-indigo-700">「突破 lookback」「量能扩张」「趋势分」</span>，
+                  或启用止损止盈控制单笔风险。
                 </div>
               </div>
             </div>
@@ -312,7 +260,7 @@ export default function Backtest() {
             <div className="flex items-center justify-between flex-wrap gap-3">
               <CardTitle className="text-base flex items-center gap-2"><Search className="w-4 h-4" /> 筛选参数</CardTitle>
               <div className="flex gap-2 flex-wrap">
-                <Button variant="outline" size="sm" className="border-rose-200 text-rose-700 hover:bg-rose-50" onClick={() => applyPreset()}>稳健执行</Button>
+                <Button variant="outline" size="sm" className="border-rose-200 text-rose-700 hover:bg-rose-50" onClick={() => applyPreset()}>默认参数</Button>
               </div>
             </div>
           </CardHeader>
@@ -334,30 +282,59 @@ export default function Backtest() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-6 gap-4">
               <div className="space-y-2">
-                <Label className="text-xs">最小 MA5 斜率角度 {minSlopeAngle}°</Label>
-                <Slider value={[minSlopeAngle]} min={20} max={80} step={1} onValueChange={([v]) => setMinSlopeAngle(v)} />
+                <Label className="text-xs">突破 lookback {lookbackDays} 日</Label>
+                <Slider value={[lookbackDays]} min={5} max={120} step={5} onValueChange={([v]) => setLookbackDays(v)} />
               </div>
               <div className="space-y-2">
-                <Label className="text-xs">MA10 距离区间 [{minDistanceToMa10}%, {maxDistanceToMa10}%]</Label>
-                <Slider value={[minDistanceToMa10, maxDistanceToMa10]} min={0} max={20} step={0.5} onValueChange={([a, b]) => { setMinDistanceToMa10(a); setMaxDistanceToMa10(b); }} />
+                <Label className="text-xs">MA5 最小斜率角 {minSlopeAngle}°</Label>
+                <Slider value={[minSlopeAngle]} min={20} max={80} step={5} onValueChange={([v]) => setMinSlopeAngle(v)} />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">最小量能扩张 {minVolumeExpansion}</Label>
+                <Slider value={[minVolumeExpansion]} min={1} max={5} step={0.1} onValueChange={([v]) => setMinVolumeExpansion(v)} />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">最小阳线实体 {minBodySize}%</Label>
+                <Slider value={[minBodySize]} min={0} max={10} step={0.5} onValueChange={([v]) => setMinBodySize(v)} />
               </div>
               <div className="space-y-2">
                 <Label className="text-xs">最小趋势分 {minTrendScore > 0 ? minTrendScore : "不限"}</Label>
                 <Slider value={[minTrendScore]} min={0} max={100} step={5} onValueChange={([v]) => setMinTrendScore(v)} />
               </div>
               <div className="space-y-2">
-                <Label className="text-xs">K线实体区间 [{minBodySize}%, {maxBodySize}%]</Label>
-                <Slider value={[minBodySize, maxBodySize]} min={0} max={20} step={0.5} onValueChange={([a, b]) => { setMinBodySize(a); setMaxBodySize(b); }} />
-              </div>
-              <div className="space-y-2">
-                <Label className="text-xs">最大上影线 {maxUpperShadow}%</Label>
-                <Slider value={[maxUpperShadow]} min={0.5} max={10} step={0.5} onValueChange={([v]) => setMaxUpperShadow(v)} />
+                <Label className="text-xs">10 日涨幅区间 [{min10DayReturn}%, {max10DayReturn}%]</Label>
+                <Slider
+                  value={[min10DayReturn, max10DayReturn]}
+                  min={5}
+                  max={150}
+                  step={5}
+                  onValueChange={([a, b]) => { setMin10DayReturn(a); setMax10DayReturn(b); }}
+                />
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+              <div className="space-y-2">
+                <Label className="text-xs">止损 {stopLossPct}%</Label>
+                <Slider value={[stopLossPct]} min={-20} max={0} step={0.5} onValueChange={([v]) => setStopLossPct(v)} />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">止盈 {takeProfitPct > 0 ? `${takeProfitPct}%` : "关闭"}</Label>
+                <Slider value={[takeProfitPct]} min={0} max={50} step={1} onValueChange={([v]) => setTakeProfitPct(v)} />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">买入方式</Label>
+                <select
+                  value={entryMode}
+                  onChange={(e) => setEntryMode(e.target.value as "close" | "breakout")}
+                  className="w-full h-9 rounded-md border border-input bg-transparent px-2 text-xs"
+                >
+                  <option value="close">T 日收盘买入</option>
+                  <option value="breakout">突破前高买入</option>
+                </select>
+              </div>
               <div className="space-y-2">
                 <Label className="text-xs">市场情绪：上涨家数 ≤ {maxAdvancers < 10000 ? maxAdvancers : "不限"}</Label>
                 <Slider value={[maxAdvancers]} min={0} max={5000} step={100} onValueChange={([v]) => setMaxAdvancers(v)} />
@@ -370,66 +347,9 @@ export default function Backtest() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label className="text-xs">执行过滤：T+1 开盘跌幅 ≤ {maxT1OpenDropPct > 0 ? `${maxT1OpenDropPct}%` : "不限"}</Label>
-                <Slider value={[maxT1OpenDropPct]} min={0} max={10} step={0.5} onValueChange={([v]) => setMaxT1OpenDropPct(v)} />
-              </div>
-              <div className="space-y-2">
-                <Label className="text-xs">执行过滤：T+1 收盘涨幅 ≤ {maxT1CloseReturnPct < 100 ? `${maxT1CloseReturnPct}%` : "不限"}</Label>
-                <Slider value={[maxT1CloseReturnPct]} min={0} max={20} step={1} onValueChange={([v]) => setMaxT1CloseReturnPct(v)} />
-              </div>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label className="text-xs">执行过滤：T+1 收盘跌幅 ≥ {minT1CloseReturnPct > -100 ? `${minT1CloseReturnPct}%` : "不限"}</Label>
-                <Slider value={[minT1CloseReturnPct]} min={-10} max={0} step={0.5} onValueChange={([v]) => setMinT1CloseReturnPct(v)} />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label className="text-xs">最小回踩分 {minPullbackScore > 0 ? minPullbackScore : "不限"}</Label>
-                <Slider value={[minPullbackScore]} min={0} max={100} step={5} onValueChange={([v]) => setMinPullbackScore(v)} />
-              </div>
-              <div className="space-y-2">
-                <Label className="text-xs">量能分区间 [{minVolumeScore}, {maxVolumeScore}]</Label>
-                <Slider value={[minVolumeScore, maxVolumeScore]} min={0} max={100} step={5} onValueChange={([a, b]) => { setMinVolumeScore(a); setMaxVolumeScore(b); }} />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label className="text-xs">限定形态（不选=全部）</Label>
-                <div className="flex gap-3 flex-wrap">
-                  {PATTERN_OPTIONS.map((p) => (
-                    <label key={p.key} className="flex items-center gap-1.5 text-sm text-muted-foreground cursor-pointer">
-                      <input
-                        type="checkbox"
-                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                        checked={allowedPatterns.includes(p.key)}
-                        onChange={(e) => togglePattern(p.key, e.target.checked)}
-                      />
-                      {p.label}
-                    </label>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label className="text-xs">10 日涨幅区间 [{min10DayReturn}%, {max10DayReturn}%]</Label>
+                <Label className="text-xs">评分权重（趋势 / 突破 / 量能 / 板块）</Label>
                 <Slider
-                  value={[min10DayReturn, max10DayReturn]}
-                  min={5}
-                  max={150}
-                  step={5}
-                  onValueChange={([a, b]) => { setMin10DayReturn(a); setMax10DayReturn(b); }}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label className="text-xs">评分权重（趋势 / 回踩 / 量能 / 板块）</Label>
-                <Slider
-                  value={[weights.trend * 100, (weights.trend + weights.pullback) * 100, (weights.trend + weights.pullback + weights.volume) * 100]}
+                  value={[weights.trend * 100, (weights.trend + weights.breakout) * 100, (weights.trend + weights.breakout + weights.volume) * 100]}
                   min={0}
                   max={100}
                   step={5}
@@ -438,11 +358,11 @@ export default function Backtest() {
                     const p = (b - a) / 100;
                     const v = (c - b) / 100;
                     const s = Math.max(0, 1 - t - p - v);
-                    setWeights({ trend: t, pullback: p, volume: v, sector: s });
+                    setWeights({ trend: t, breakout: p, volume: v, sector: s });
                   }}
                 />
                 <div className="text-xs text-muted-foreground text-right">
-                  {(normalizedWeights.trend * 100).toFixed(0)} / {(normalizedWeights.pullback * 100).toFixed(0)} / {(normalizedWeights.volume * 100).toFixed(0)} / {(normalizedWeights.sector * 100).toFixed(0)}
+                  {(normalizedWeights.trend * 100).toFixed(0)} / {(normalizedWeights.breakout * 100).toFixed(0)} / {(normalizedWeights.volume * 100).toFixed(0)} / {(normalizedWeights.sector * 100).toFixed(0)}
                 </div>
               </div>
             </div>
@@ -480,13 +400,13 @@ export default function Backtest() {
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              使用左侧参数在指定日期区间逐日选股，统计次日开盘/收盘胜率与平均收益。会消耗较多 Tushare 配额，请控制区间长度。
+              使用左侧参数在指定日期区间逐日选股，统计 T 日收盘买入、T+1 日收盘卖出的胜率与平均收益（已应用止损止盈）。会消耗较多 Tushare 配额，请控制区间长度。
             </p>
 
             {wfResult && (
               <div className="space-y-4 pt-2">
                 <div className="rounded-lg border bg-slate-50/50 p-3">
-                  <div className="text-xs font-medium text-slate-600 mb-2">节奏 A：T日收盘买入 → T+1日卖出</div>
+                  <div className="text-xs font-medium text-slate-600 mb-2">节奏：T日收盘买入 → T+1日收盘卖出</div>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                     <StatCard icon={<BarChart3 className="w-5 h-5 text-indigo-400" />} label="总信号数" value={`${wfResult.totalSignals}`} />
                     <StatCard icon={<Activity className="w-5 h-5 text-emerald-400" />} label="T+1收盘胜率" value={`${wfResult.overall.winRateClose.toFixed(1)}%`} />
@@ -495,24 +415,9 @@ export default function Backtest() {
                   </div>
                 </div>
 
-                <div className="rounded-lg border bg-indigo-50/50 p-3">
-                  <div className="text-xs font-medium text-indigo-700 mb-2">节奏 B：T+1尾盘买入 → T+2日卖出（你问的尾盘节奏）</div>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <StatCard icon={<BarChart3 className="w-5 h-5 text-indigo-400" />} label="总信号数" value={`${wfResult.delayedOverall.count}`} />
-                    <StatCard icon={<Activity className="w-5 h-5 text-emerald-400" />} label="T+2收盘胜率" value={`${wfResult.delayedOverall.winRateClose.toFixed(1)}%`} />
-                    <StatCard icon={<TrendingUp className="w-5 h-5 text-red-400" />} label="T+2收盘均收益" value={formatPct(wfResult.delayedOverall.avgCloseReturn)} />
-                    <StatCard icon={<PieChart className="w-5 h-5 text-amber-400" />} label="T+2最大开盘回撤" value={formatPct(wfResult.delayedOverall.maxDrawdownOpen)} />
-                  </div>
-                </div>
-
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  <BucketTable title="按形态分布" rows={[
-                    { label: "十字星", stats: wfResult.byPattern.doji },
-                    { label: "小阳线", stats: wfResult.byPattern.small_bull },
-                    { label: "假阴线", stats: wfResult.byPattern.fake_bear },
-                    { label: "无形态", stats: wfResult.byPattern.none },
-                  ].filter((r) => r.stats.count > 0)} />
-                  <BucketTable title="按回踩分分布" rows={wfResult.byPullbackScore.filter((r) => r.stats.count > 0).map((r) => ({ label: r.range, stats: r.stats }))} />
+                  <BucketTable title="按突破分分布" rows={wfResult.byBreakoutScore.filter((r) => r.stats.count > 0).map((r) => ({ label: r.range, stats: r.stats }))} />
+                  <BucketTable title="按距新高分布" rows={wfResult.byDistanceToHigh.filter((r) => r.stats.count > 0).map((r) => ({ label: r.range, stats: r.stats }))} />
                 </div>
 
                 <SignalTable signals={wfResult.signals} />
@@ -576,10 +481,11 @@ export default function Backtest() {
                       <TableHead>行业</TableHead>
                       <TableHead className="text-right">10日涨幅</TableHead>
                       <TableHead className="text-right">收盘</TableHead>
-                      <TableHead className="text-right">距MA10</TableHead>
-                      <TableHead>形态</TableHead>
+                      <TableHead className="text-right">距新高%</TableHead>
+                      <TableHead className="text-right">实体%</TableHead>
+                      <TableHead className="text-right">量能比</TableHead>
                       <TableHead className="text-right">趋势</TableHead>
-                      <TableHead className="text-right">回踩</TableHead>
+                      <TableHead className="text-right">突破</TableHead>
                       <TableHead className="text-right">量能</TableHead>
                       <TableHead className="text-right">板块</TableHead>
                       <TableHead className="text-right">总分</TableHead>
@@ -590,7 +496,7 @@ export default function Backtest() {
                   </TableHeader>
                   <TableBody>
                     {result.candidates.map((c, i) => (
-                      <TableRow key={c.ticker} className={c.scores.pullback >= 80 && c.pattern.type === "doji" ? "bg-indigo-50/50" : ""}>
+                      <TableRow key={c.ticker}>
                         <TableCell className="font-medium">{i + 1}</TableCell>
                         <TableCell>
                           <div className="font-medium">{c.name || c.ticker}</div>
@@ -598,11 +504,12 @@ export default function Backtest() {
                         </TableCell>
                         <TableCell className="text-xs">{c.industry || "-"}</TableCell>
                         <TableCell className={`text-right font-medium ${c.return10d > 0 ? "text-red-500" : "text-emerald-500"}`}>{formatPct(c.return10d)}</TableCell>
-                        <TableCell className="text-right">{c.close.toFixed(2)}</TableCell>
-                        <TableCell className={`text-right ${Math.abs(c.distanceToMa10) <= 2 ? "text-indigo-600 font-medium" : ""}`}>{formatPct(c.distanceToMa10)}</TableCell>
-                        <TableCell><Badge variant="outline" className="text-xs">{c.pattern.label}</Badge></TableCell>
+                        <TableCell className="text-right">{c.entryPrice.toFixed(2)}</TableCell>
+                        <TableCell className={`text-right ${Math.abs(c.distanceToHigh) <= 0.1 ? "text-indigo-600 font-medium" : ""}`}>{formatPct(c.distanceToHigh)}</TableCell>
+                        <TableCell className="text-right">{c.bodySize.toFixed(2)}%</TableCell>
+                        <TableCell className="text-right">{c.volumeExpansion.toFixed(2)}</TableCell>
                         <TableCell className="text-right"><ScoreBadge v={c.scores.trend} /></TableCell>
-                        <TableCell className="text-right"><ScoreBadge v={c.scores.pullback} /></TableCell>
+                        <TableCell className="text-right"><ScoreBadge v={c.scores.breakout} /></TableCell>
                         <TableCell className="text-right"><ScoreBadge v={c.scores.volume} /></TableCell>
                         <TableCell className="text-right"><ScoreBadge v={c.scores.sector} /></TableCell>
                         <TableCell className="text-right font-bold">{c.totalScore.toFixed(1)}</TableCell>
@@ -613,7 +520,7 @@ export default function Backtest() {
                     ))}
                     {result.candidates.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={15} className="text-center text-muted-foreground py-8">暂无符合条件的股票，请放宽参数重试。</TableCell>
+                        <TableCell colSpan={16} className="text-center text-muted-foreground py-8">暂无符合条件的股票，请放宽参数重试。</TableCell>
                       </TableRow>
                     )}
                   </TableBody>
@@ -696,13 +603,13 @@ function BucketTable({ title, rows }: { title: string; rows: { label: string; st
 }
 
 function exportSignalsCsv(signals: WalkForwardSignal[]) {
-  const headers = ["交易日", "T+1日", "T+2日", "代码", "名称", "行业", "T买入价", "T+1开盘价", "T+1收盘价", "T+2开盘价", "T+2收盘价", "形态", "回踩分", "总分", "距MA10%", "T+1开盘收益%", "T+1收盘收益%", "T+2开盘收益%", "T+2收盘收益%"];
+  const headers = ["交易日", "T+1日", "代码", "名称", "行业", "买入价", "T+1开盘价", "T+1收盘价", "10日涨幅", "距新高%", "量能比", "趋势分", "突破分", "总分", "T+1开盘收益%", "T+1收盘收益%"];
   const rows = signals.map((s) => [
-    s.date, s.exitDate, s.exitDate2, s.ticker, s.name, s.industry,
-    s.close.toFixed(2), s.nextOpen.toFixed(2), s.nextClose.toFixed(2), s.nextNextOpen.toFixed(2), s.nextNextClose.toFixed(2),
-    s.pattern.label, s.scores.pullback, s.totalScore.toFixed(1),
-    s.distanceToMa10.toFixed(2), s.openReturn.toFixed(2), s.closeReturn.toFixed(2),
-    s.delayedOpenReturn.toFixed(2), s.delayedCloseReturn.toFixed(2),
+    s.date, s.exitDate, s.ticker, s.name, s.industry,
+    (s.entryPrice ?? s.close).toFixed(2), s.nextOpen.toFixed(2), s.nextClose.toFixed(2),
+    s.return10d.toFixed(2), s.distanceToHigh.toFixed(2), s.volumeExpansion.toFixed(2),
+    s.scores.trend, s.scores.breakout, s.totalScore.toFixed(1),
+    s.openReturn.toFixed(2), s.closeReturn.toFixed(2),
   ]);
   const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
   const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
@@ -718,7 +625,7 @@ function exportSignalsCsv(signals: WalkForwardSignal[]) {
 }
 
 function SignalTable({ signals }: { signals: WalkForwardSignal[] }) {
-  const [sortKey, setSortKey] = useState<"date" | "closeReturn" | "openReturn" | "delayedCloseReturn" | "delayedOpenReturn" | "totalScore">("date");
+  const [sortKey, setSortKey] = useState<"date" | "closeReturn" | "openReturn" | "totalScore">("date");
   const sorted = [...signals].sort((a, b) => {
     if (sortKey === "date") return b.date.localeCompare(a.date);
     return b[sortKey] - a[sortKey];
@@ -733,14 +640,12 @@ function SignalTable({ signals }: { signals: WalkForwardSignal[] }) {
             <select
               className="text-xs border rounded px-2 py-1 bg-background"
               value={sortKey}
-              onChange={(e) => setSortKey(e.target.value as any)}
+              onChange={(e) => setSortKey(e.target.value as typeof sortKey)}
             >
               <option value="date">按日期</option>
               <option value="totalScore">按总分</option>
               <option value="openReturn">按T+1开盘收益</option>
               <option value="closeReturn">按T+1收盘收益</option>
-              <option value="delayedOpenReturn">按T+2开盘收益</option>
-              <option value="delayedCloseReturn">按T+2收盘收益</option>
             </select>
             <Button variant="outline" size="sm" onClick={() => exportSignalsCsv(signals)}>导出 CSV</Button>
           </div>
@@ -752,46 +657,40 @@ function SignalTable({ signals }: { signals: WalkForwardSignal[] }) {
             <TableRow>
               <TableHead>交易日</TableHead>
               <TableHead>T+1</TableHead>
-              <TableHead>T+2</TableHead>
               <TableHead>股票</TableHead>
-              <TableHead>形态</TableHead>
-              <TableHead className="text-right">T买入价</TableHead>
+              <TableHead className="text-right">买入价</TableHead>
               <TableHead className="text-right">T+1收盘</TableHead>
-              <TableHead className="text-right">T+2开盘</TableHead>
-              <TableHead className="text-right">T+2收盘</TableHead>
+              <TableHead className="text-right">距新高%</TableHead>
+              <TableHead className="text-right">量能比</TableHead>
               <TableHead className="text-right">趋势</TableHead>
-              <TableHead className="text-right">回踩</TableHead>
+              <TableHead className="text-right">突破</TableHead>
               <TableHead className="text-right">总分</TableHead>
-              <TableHead className="text-right">距MA10</TableHead>
-              <TableHead className="text-right">T+2开盘收益</TableHead>
-              <TableHead className="text-right">T+2收盘收益</TableHead>
+              <TableHead className="text-right">T+1开盘收益</TableHead>
+              <TableHead className="text-right">T+1收盘收益</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {sorted.map((s) => (
-              <TableRow key={`${s.date}-${s.ticker}`} className={s.scores.pullback >= 80 && s.pattern.type === "doji" ? "bg-indigo-50/50" : ""}>
+              <TableRow key={`${s.date}-${s.ticker}`}>
                 <TableCell className="text-xs">{s.date}</TableCell>
                 <TableCell className="text-xs">{s.exitDate}</TableCell>
-                <TableCell className="text-xs">{s.exitDate2}</TableCell>
                 <TableCell>
                   <div className="font-medium text-xs">{s.name}</div>
                   <div className="text-[10px] text-muted-foreground">{s.ticker}</div>
                 </TableCell>
-                <TableCell><Badge variant="outline" className="text-xs">{s.pattern.label}</Badge></TableCell>
-                <TableCell className="text-right">{s.close.toFixed(2)}</TableCell>
+                <TableCell className="text-right">{s.entryPrice.toFixed(2)}</TableCell>
                 <TableCell className="text-right">{s.nextClose.toFixed(2)}</TableCell>
-                <TableCell className="text-right">{s.nextNextOpen.toFixed(2)}</TableCell>
-                <TableCell className="text-right">{s.nextNextClose.toFixed(2)}</TableCell>
+                <TableCell className={`text-right ${Math.abs(s.distanceToHigh) <= 0.1 ? "text-indigo-600 font-medium" : ""}`}>{formatPct(s.distanceToHigh)}</TableCell>
+                <TableCell className="text-right">{s.volumeExpansion.toFixed(2)}</TableCell>
                 <TableCell className="text-right"><ScoreBadge v={s.scores.trend} /></TableCell>
-                <TableCell className="text-right"><ScoreBadge v={s.scores.pullback} /></TableCell>
+                <TableCell className="text-right"><ScoreBadge v={s.scores.breakout} /></TableCell>
                 <TableCell className="text-right font-medium">{s.totalScore.toFixed(1)}</TableCell>
-                <TableCell className={`text-right ${Math.abs(s.distanceToMa10) <= 2 ? "text-indigo-600 font-medium" : ""}`}>{formatPct(s.distanceToMa10)}</TableCell>
-                <TableCell className={`text-right ${s.delayedOpenReturn > 0 ? "text-red-500" : "text-emerald-500"}`}>{formatPct(s.delayedOpenReturn)}</TableCell>
-                <TableCell className={`text-right ${s.delayedCloseReturn > 0 ? "text-red-500" : "text-emerald-500"}`}>{formatPct(s.delayedCloseReturn)}</TableCell>
+                <TableCell className={`text-right ${s.openReturn > 0 ? "text-red-500" : "text-emerald-500"}`}>{formatPct(s.openReturn)}</TableCell>
+                <TableCell className={`text-right ${s.closeReturn > 0 ? "text-red-500" : "text-emerald-500"}`}>{formatPct(s.closeReturn)}</TableCell>
               </TableRow>
             ))}
             {sorted.length === 0 && (
-              <TableRow><TableCell colSpan={15} className="text-center text-muted-foreground py-4">无信号</TableCell></TableRow>
+              <TableRow><TableCell colSpan={12} className="text-center text-muted-foreground py-4">无信号</TableCell></TableRow>
             )}
           </TableBody>
         </Table>
