@@ -54,11 +54,6 @@ const inputSchema = z.object({
   ...baseParamsSchema,
 });
 
-const openBacktestInputSchema = z.object({
-  tradeDate: z.string(),
-  ...baseParamsSchema,
-});
-
 async function extendHistoryForCandidates(
   tickerBars: Map<string, MarketBar[]>,
   tickers: string[],
@@ -159,7 +154,6 @@ export const momentumPullbackRouter = createRouter({
     const start = Date.now();
     const { startDate, endDate, ...params } = input;
 
-    // 获取区间内的所有交易日（包含 endDate 后一天用于计算次日收益）
     clearTradeCalendarCache();
     const startObj = new Date(
       `${startDate.slice(0, 4)}-${startDate.slice(4, 6)}-${startDate.slice(6, 8)}T00:00:00`,
@@ -168,15 +162,30 @@ export const momentumPullbackRouter = createRouter({
     const diffDays = Math.ceil((todayObj.getTime() - startObj.getTime()) / (24 * 60 * 60 * 1000));
     const daysBack = Math.max(90, diffDays + 30);
     const allDates = await getTradeCalendar(daysBack);
-    const startIdx = allDates.findIndex((d) => d <= startDate);
-    const endIdx = allDates.findIndex((d) => d <= endDate);
-    if (startIdx === -1 || endIdx === -1 || endIdx + 1 >= allDates.length) {
-      throw new Error("无法获取区间交易日历");
-    }
-    const tradeDates = allDates.slice(endIdx, startIdx + 1).reverse();
 
-    // 拉取整个区间的全市场日线
-    const marketBars = await fetchMarketDailyHistory(tradeDates);
+    let tradeDates: string[];
+    let fetchDates: string[];
+
+    if (startDate === endDate) {
+      // 单日验证：自动包含下一交易日用于计算次日收益，同时多取前 30 日保证指标计算
+      const idx = allDates.findIndex((d) => d <= startDate);
+      if (idx === -1 || idx === 0) {
+        throw new Error("无法获取该交易日或下一交易日");
+      }
+      const nextDate = allDates[idx - 1];
+      tradeDates = [startDate, nextDate].sort();
+      fetchDates = allDates.slice(Math.max(0, idx - 30), idx + 1);
+    } else {
+      const startIdx = allDates.findIndex((d) => d <= startDate);
+      const endIdx = allDates.findIndex((d) => d <= endDate);
+      if (startIdx === -1 || endIdx === -1 || endIdx + 1 >= allDates.length) {
+        throw new Error("无法获取区间交易日历");
+      }
+      tradeDates = allDates.slice(endIdx, startIdx + 1).reverse();
+      fetchDates = tradeDates;
+    }
+
+    const marketBars = await fetchMarketDailyHistory(fetchDates);
     const { names, industries } = await fetchStockBasicMaps();
 
     const cfg: ScreenerConfig = {
@@ -190,49 +199,6 @@ export const momentumPullbackRouter = createRouter({
 
     console.log(
       `[momentumPullback.walkForward] ${startDate}~${endDate} signals=${result.totalSignals} duration=${Date.now() - start}ms`,
-    );
-    return result;
-  }),
-
-  /**
-   * 单日开盘回测：选择任意交易日，查看当天开盘时入选的股票及次日表现
-   */
-  openBacktest: publicQuery.input(openBacktestInputSchema).query(async ({ input }) => {
-    const start = Date.now();
-    const { tradeDate, ...params } = input;
-
-    clearTradeCalendarCache();
-    const tradeDateObj = new Date(
-      `${tradeDate.slice(0, 4)}-${tradeDate.slice(4, 6)}-${tradeDate.slice(6, 8)}T00:00:00`,
-    );
-    const todayObj = new Date();
-    const diffDays = Math.ceil((todayObj.getTime() - tradeDateObj.getTime()) / (24 * 60 * 60 * 1000));
-    const daysBack = Math.max(90, diffDays + 30);
-    const allDates = await getTradeCalendar(daysBack);
-
-    const idx = allDates.findIndex((d) => d <= tradeDate);
-    if (idx === -1 || idx === 0) {
-      throw new Error("无法获取该交易日或下一交易日");
-    }
-    const nextDate = allDates[idx - 1];
-
-    // 拉取 tradeDate 及前 30 个交易日数据，保证均线/趋势计算有足够历史
-    const historyDates = allDates.slice(Math.max(0, idx - 30), idx + 1);
-
-    const marketBars = await fetchMarketDailyHistory(historyDates);
-    const { names, industries } = await fetchStockBasicMaps();
-
-    const cfg: ScreenerConfig = {
-      tradeDate,
-      ...params,
-      weights: input.weights,
-      backtestDays: 240,
-    };
-
-    const result = runWalkForward(marketBars, names, industries, cfg, [tradeDate, nextDate]);
-
-    console.log(
-      `[momentumPullback.openBacktest] ${tradeDate} signals=${result.totalSignals} duration=${Date.now() - start}ms`,
     );
     return result;
   }),

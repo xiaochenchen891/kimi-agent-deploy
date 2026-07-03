@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { ArrowLeft, LineChart, Search, TrendingUp, Activity, BarChart3, PieChart, Loader2, FlaskConical, Lightbulb, Zap, AlertCircle, CalendarDays } from "lucide-react";
+import { ArrowLeft, LineChart, Search, TrendingUp, Activity, BarChart3, PieChart, Loader2, FlaskConical, Lightbulb, Zap, AlertCircle } from "lucide-react";
 import { trpc } from "@/providers/trpc";
 import { toast } from "sonner";
 
@@ -80,7 +80,6 @@ export default function Backtest() {
 
   const [wfStartDate, setWfStartDate] = useState("20260401");
   const [wfEndDate, setWfEndDate] = useState("20260630");
-  const [obDate, setObDate] = useState("");
 
   const totalWeight = Object.values(weights).reduce((a, b) => a + b, 0);
   const normalizedWeights = {
@@ -121,21 +120,6 @@ export default function Backtest() {
     { enabled: false, retry: false },
   );
 
-  // 历史日期开盘回测
-  const openBacktestInput = {
-    tradeDate: obDate || tradeDate || "20240102",
-    ...baseInput,
-  };
-
-  const {
-    data: obResult,
-    isFetching: isObFetching,
-    refetch: refetchOb,
-  } = trpc.momentumPullback.openBacktest.useQuery(openBacktestInput, {
-    enabled: false,
-    retry: false,
-  });
-
   // 今日突破候选：基于当前参数自动加载，但买入方式可独立切换
   const todayInput = {
     backtestDays: 240,
@@ -173,21 +157,6 @@ export default function Backtest() {
       if (data) setWfResult(data as WalkForwardResult);
     } catch (e: any) {
       toast.error(`Walk-forward 失败: ${e.message || String(e)}`);
-    }
-  };
-
-  const runOpenBacktest = async () => {
-    const date = obDate || tradeDate;
-    if (!date) {
-      toast.error("请先输入回测日期");
-      return;
-    }
-    try {
-      const { data, error } = await refetchOb();
-      if (error) throw error;
-      if (data) setWfResult(data as WalkForwardResult);
-    } catch (e: any) {
-      toast.error(`开盘回测失败: ${e.message || String(e)}`);
     }
   };
 
@@ -535,83 +504,6 @@ export default function Backtest() {
           </CardContent>
         </Card>
 
-        {/* 历史日期开盘回测 */}
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base flex items-center gap-2"><CalendarDays className="w-4 h-4" /> 历史日期开盘回测</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
-              <div className="space-y-2">
-                <Label className="text-xs">选择交易日（留空使用上方「交易日」）</Label>
-                <Input value={obDate} onChange={(e) => setObDate(e.target.value)} placeholder="YYYYMMDD" />
-              </div>
-              <Button onClick={runOpenBacktest} disabled={isObFetching} variant="secondary" className="w-full md:w-auto">
-                {isObFetching ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Search className="w-4 h-4 mr-2" />}
-                {isObFetching ? "回测中（约 10–30 秒）" : "运行单日开盘回测"}
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              选择任意历史交易日，系统会模拟当天开盘时的选股结果，并给出每只入选股票的买入参考价、T+1 开盘价、T+1 收盘价以及对应收益（已应用止损止盈）。
-            </p>
-
-            {obResult && (
-              <div className="space-y-4 pt-2">
-                <div className="rounded-lg border bg-slate-50/50 p-3">
-                  <div className="text-xs font-medium text-slate-600 mb-2">
-                    日期：{obResult.signals[0]?.date || obDate}，共 {obResult.totalSignals} 条信号
-                  </div>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <StatCard icon={<BarChart3 className="w-5 h-5 text-indigo-400" />} label="总信号数" value={`${obResult.totalSignals}`} />
-                    <StatCard icon={<Activity className="w-5 h-5 text-emerald-400" />} label="T+1收盘胜率" value={`${obResult.overall.winRateClose.toFixed(1)}%`} />
-                    <StatCard icon={<TrendingUp className="w-5 h-5 text-red-400" />} label="T+1收盘均收益" value={formatPct(obResult.overall.avgCloseReturn)} />
-                    <StatCard icon={<PieChart className="w-5 h-5 text-amber-400" />} label="T+1最大开盘回撤" value={formatPct(obResult.overall.maxDrawdownOpen)} />
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto rounded-lg border bg-white">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>排名</TableHead>
-                        <TableHead>股票</TableHead>
-                        <TableHead className="text-right">买入参考价</TableHead>
-                        <TableHead className="text-right">T+1开盘价</TableHead>
-                        <TableHead className="text-right">T+1收盘价</TableHead>
-                        <TableHead className="text-right">开盘收益</TableHead>
-                        <TableHead className="text-right">收盘收益</TableHead>
-                        <TableHead className="text-right">总分</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {obResult.signals.map((s, i) => (
-                        <TableRow key={`${s.date}-${s.ticker}`}>
-                          <TableCell className="font-medium">{i + 1}</TableCell>
-                          <TableCell>
-                            <div className="font-medium text-xs">{s.name}</div>
-                            <div className="text-[10px] text-muted-foreground">{s.ticker}</div>
-                          </TableCell>
-                          <TableCell className="text-right">{s.entryPrice.toFixed(2)}</TableCell>
-                          <TableCell className="text-right">{s.nextOpen.toFixed(2)}</TableCell>
-                          <TableCell className="text-right">{s.nextClose.toFixed(2)}</TableCell>
-                          <TableCell className={`text-right ${s.openReturn > 0 ? "text-red-500" : "text-emerald-500"}`}>{formatPct(s.openReturn)}</TableCell>
-                          <TableCell className={`text-right ${s.closeReturn > 0 ? "text-red-500" : "text-emerald-500"}`}>{formatPct(s.closeReturn)}</TableCell>
-                          <TableCell className="text-right font-medium">{s.totalScore.toFixed(1)}</TableCell>
-                        </TableRow>
-                      ))}
-                      {obResult.signals.length === 0 && (
-                        <TableRow>
-                          <TableCell colSpan={8} className="text-center text-muted-foreground py-8">当日无入选股票。</TableCell>
-                        </TableRow>
-                      )}
-                    </TableBody>
-                  </Table>
-                </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
         {/* Walk-forward 验证 */}
         <Card>
           <CardHeader className="pb-3">
@@ -620,11 +512,11 @@ export default function Backtest() {
           <CardContent className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
               <div className="space-y-2">
-                <Label className="text-xs">开始日期</Label>
+                <Label className="text-xs">开始日期（单日验证时填该日）</Label>
                 <Input value={wfStartDate} onChange={(e) => setWfStartDate(e.target.value)} placeholder="YYYYMMDD" />
               </div>
               <div className="space-y-2">
-                <Label className="text-xs">结束日期</Label>
+                <Label className="text-xs">结束日期（与开始相同则验证单日）</Label>
                 <Input value={wfEndDate} onChange={(e) => setWfEndDate(e.target.value)} placeholder="YYYYMMDD" />
               </div>
               <Button onClick={runWalkForward} disabled={isWfFetching} variant="secondary" className="w-full md:w-auto">
@@ -633,7 +525,8 @@ export default function Backtest() {
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              使用左侧参数在指定日期区间逐日选股，统计 T 日收盘买入、T+1 日收盘卖出的胜率与平均收益（已应用止损止盈）。会消耗较多 Tushare 配额，请控制区间长度。
+              使用左侧参数在指定日期区间逐日选股，统计 T 日收盘买入、T+1 日收盘卖出的胜率与平均收益（已应用止损止盈）。
+              若「结束日期」与「开始日期」相同，则只验证这一天的开盘入选股票及次日表现。会消耗 Tushare 配额，请控制区间长度。
             </p>
 
             {wfResult && (
