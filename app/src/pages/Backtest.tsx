@@ -85,7 +85,10 @@ export default function Backtest() {
   const [minPrice, setMinPrice] = useState(5);
   const [excludeLimitUp, setExcludeLimitUp] = useState(false);
   const [minCloseToHighRatio, setMinCloseToHighRatio] = useState(0.999);
-  const [desktopNotifyEnabled, setDesktopNotifyEnabled] = useState(false);
+  const [desktopNotifyEnabled, setDesktopNotifyEnabled] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem("signalDesktopNotify") === "true";
+  });
   const notifiedRef = useRef(false);
 
   const [wfStartDate, setWfStartDate] = useState("20260401");
@@ -169,19 +172,35 @@ export default function Backtest() {
   }, [todayMode]);
 
   useEffect(() => {
+    if (Notification.permission === "granted") {
+      setDesktopNotifyEnabled(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!todayResult) return;
     if (
-      todayResult &&
       todayResult.candidates.length > 0 &&
       !notifiedRef.current &&
+      desktopNotifyEnabled &&
       Notification.permission === "granted"
     ) {
       notifiedRef.current = true;
-      new Notification("突破新高信号", {
-        body: `今日选出 ${todayResult.candidates.length} 只候选，请查看买入参考价`,
-        icon: "/favicon.ico",
-      });
+      const top = todayResult.candidates[0];
+      const body = `${todayResult.candidates.length} 只候选，首只 ${top.name} ${top.ticker} 买入参考价 ${top.entryPrice.toFixed(2)}`;
+      new Notification("突破新高信号", { body, icon: "/favicon.ico" });
+      document.title = `【${todayResult.candidates.length}只信号】突破新高回测`;
+    } else if (todayResult.candidates.length === 0) {
+      document.title = "突破新高回测";
     }
-  }, [todayResult]);
+  }, [todayResult, desktopNotifyEnabled]);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      refetchToday().catch(() => {});
+    }, 5 * 60 * 1000);
+    return () => clearInterval(id);
+  }, [refetchToday]);
 
   const runWalkForward = async () => {
     try {
@@ -309,18 +328,25 @@ export default function Backtest() {
                 </Button>
                 <Button
                   onClick={async () => {
+                    if (desktopNotifyEnabled) {
+                      setDesktopNotifyEnabled(false);
+                      localStorage.removeItem("signalDesktopNotify");
+                      toast.info("已关闭桌面弹窗提醒");
+                      return;
+                    }
                     const permission = await Notification.requestPermission();
                     if (permission === "granted") {
                       setDesktopNotifyEnabled(true);
-                      toast.success("已开启桌面通知");
+                      localStorage.setItem("signalDesktopNotify", "true");
+                      toast.success("已开启桌面弹窗提醒");
                     } else {
-                      toast.error("未获得通知权限");
+                      toast.error("未获得通知权限，请在浏览器设置中允许");
                     }
                   }}
-                  variant="outline"
+                  variant={desktopNotifyEnabled ? "default" : "outline"}
                   size="sm"
                 >
-                  {desktopNotifyEnabled ? "桌面通知已开启" : "开启桌面通知"}
+                  {desktopNotifyEnabled ? "桌面弹窗提醒：开" : "开启桌面弹窗提醒"}
                 </Button>
               </div>
             </div>
