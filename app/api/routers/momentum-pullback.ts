@@ -48,6 +48,8 @@ const baseParamsSchema = {
   minTotalScore: z.number().min(0).max(100).default(75),
   minIndustryRankPct: z.number().min(0).max(100).default(40),
   minMarketAdvancerRatio: z.number().min(0).max(1).default(0.35),
+  minAmount: z.number().min(0).default(100000000),
+  maxEntryGapPct: z.number().min(0).max(20).default(3),
 };
 
 const walkForwardInputSchema = z.object({

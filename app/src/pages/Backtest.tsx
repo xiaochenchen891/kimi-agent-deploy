@@ -85,6 +85,8 @@ export default function Backtest() {
   const [minPrice, setMinPrice] = useState(5);
   const [excludeLimitUp, setExcludeLimitUp] = useState(false);
   const [minCloseToHighRatio, setMinCloseToHighRatio] = useState(0.999);
+  const [minAmount, setMinAmount] = useState(100000000);
+  const [maxEntryGapPct, setMaxEntryGapPct] = useState(3);
   const [desktopNotifyEnabled, setDesktopNotifyEnabled] = useState(() => {
     if (typeof window === "undefined") return false;
     return localStorage.getItem("signalDesktopNotify") === "true";
@@ -115,6 +117,8 @@ export default function Backtest() {
     minTotalScore,
     minIndustryRankPct,
     minMarketAdvancerRatio,
+    minAmount,
+    maxEntryGapPct,
     stopLossPct,
     takeProfitPct,
     entryMode,
@@ -225,6 +229,8 @@ export default function Backtest() {
     setMinTotalScore(75);
     setMinIndustryRankPct(40);
     setMinMarketAdvancerRatio(0.35);
+    setMinAmount(100000000);
+    setMaxEntryGapPct(3);
     setStopLossPct(-5);
     setTakeProfitPct(0);
     setEntryMode("breakout");
@@ -251,6 +257,8 @@ export default function Backtest() {
     `总分≥${minTotalScore}`,
     `行业前${minIndustryRankPct}%`,
     `涨跌比≥${(minMarketAdvancerRatio * 100).toFixed(0)}%`,
+    `成交额≥${(minAmount / 1e8).toFixed(1)}亿`,
+    `跳空≤${maxEntryGapPct}%`,
     `止损${stopLossPct}%`,
     takeProfitPct > 0 ? `止盈${takeProfitPct}%` : "",
     entryMode === "close" ? "收盘买入" : entryMode === "breakout" ? "突破买入" : "跳空买入",
@@ -569,6 +577,17 @@ export default function Backtest() {
               <div className="space-y-2">
                 <Label className="text-xs">市场广度过滤 涨跌比 ≥ {(minMarketAdvancerRatio * 100).toFixed(0)}%</Label>
                 <Slider value={[minMarketAdvancerRatio]} min={0} max={1} step={0.05} onValueChange={([v]) => setMinMarketAdvancerRatio(Number(v.toFixed(2)))} />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label className="text-xs">最小成交额 {(minAmount / 1e8).toFixed(1)} 亿</Label>
+                <Slider value={[minAmount / 1e8]} min={0} max={10} step={0.1} onValueChange={([v]) => setMinAmount(Number((v * 1e8).toFixed(0)))} />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">最大买入跳空 {maxEntryGapPct}%</Label>
+                <Slider value={[maxEntryGapPct]} min={0} max={10} step={0.5} onValueChange={([v]) => setMaxEntryGapPct(v)} />
               </div>
             </div>
 

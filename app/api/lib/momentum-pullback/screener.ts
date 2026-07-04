@@ -253,6 +253,10 @@ function backtestStock(bars: MarketBar[], cfg: ScreenerConfig): BacktestStats {
     const entryPrice = computeEntryPrice(last, priorLookbackHigh, cfg);
     if (entryPrice > last.high) continue; // 突破价当天未触及，不买入
 
+    if (cfg.minAmount !== undefined && last.amount * 1000 < cfg.minAmount) continue;
+    const entryGapPct = ((entryPrice - last.open) / last.open) * 100;
+    if (cfg.maxEntryGapPct !== undefined && entryGapPct > cfg.maxEntryGapPct) continue;
+
     if (sameDayExit) {
       const ret = applyIntradayStopLossTakeProfit(entryPrice, last, cfg);
       signals.push({ openRet: ret, closeRet: ret });
@@ -338,6 +342,7 @@ export function screenCandidates(
     const name = names.get(ticker) || "";
     if (cfg.excludeSt && isStStock(name)) continue;
     if (cfg.minPrice !== undefined && last.close < cfg.minPrice) continue;
+    if (cfg.minAmount !== undefined && last.amount * 1000 < cfg.minAmount) continue;
     const prevClose = bars[bars.length - 2]?.close;
     if (cfg.excludeLimitUp && isLimitUpBar(last, prevClose)) continue;
 
@@ -395,6 +400,8 @@ export function screenCandidates(
 
     const priorLookbackHigh = Math.max(...bars.slice(-entryLookback(cfg) - 1, -1).map((b) => b.high));
     const entryPrice = computeEntryPrice(last, priorLookbackHigh, cfg);
+    const entryGapPct = ((entryPrice - last.open) / last.open) * 100;
+    if (cfg.maxEntryGapPct !== undefined && entryGapPct > cfg.maxEntryGapPct) continue;
     if (entryPrice > last.high) continue; // 突破价当天未触及，不买入
 
     scored.push({

@@ -61,6 +61,10 @@ export interface ScreenerConfig {
   minIndustryRankPct?: number;
   /** 市场情绪过滤：上涨家数占比低于此值时跳过当日全部信号 */
   minMarketAdvancerRatio?: number;
+  /** 最小成交额（元），低于此值的标的剔除 */
+  minAmount?: number;
+  /** 最大买入参考价跳空百分比（相对于开盘价），超过则剔除 */
+  maxEntryGapPct?: number;
 }
 
 export interface SubScores {

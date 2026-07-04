@@ -80,6 +80,8 @@ async function main() {
     excludeLimitUp: false,
     exitMode: "nextOpen",
     minCloseToHighRatio: 0.999,
+    minAmount: 100000000,
+    maxEntryGapPct: 3,
   } as ScreenerConfig;
 
   const result = await runWalkForward(marketBars, names, industries, cfg, tradeDates);
