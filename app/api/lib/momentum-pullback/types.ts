@@ -45,6 +45,22 @@ export interface ScreenerConfig {
   maxAdvancers?: number;
   /** 市场情绪过滤：涨停家数超过此值时跳过当日全部信号 */
   maxLimitUp?: number;
+  /** 排除 ST/*ST/退市股票 */
+  excludeSt?: boolean;
+  /** 最小股价，低于此价格的标的剔除 */
+  minPrice?: number;
+  /** 排除涨停/买不到的股票（收盘价接近最高价且涨幅 ≥9.8%） */
+  excludeLimitUp?: boolean;
+  /** 退出方式：nextClose=T+1 收盘退出，nextOpen=T+1 开盘即卖出，sameDay=T 日盘中止盈止损后收盘退出 */
+  exitMode?: "nextClose" | "nextOpen" | "sameDay";
+  /** 收盘价需达到前高（含当天）的最小比例，默认 0.999 */
+  minCloseToHighRatio?: number;
+  /** 入选最低总分，低于此值不进入候选 */
+  minTotalScore?: number;
+  /** 行业分最低百分位（0-100），低于此百分位的行业剔除；null 时认为未命中 */
+  minIndustryRankPct?: number;
+  /** 市场情绪过滤：上涨家数占比低于此值时跳过当日全部信号 */
+  minMarketAdvancerRatio?: number;
 }
 
 export interface SubScores {

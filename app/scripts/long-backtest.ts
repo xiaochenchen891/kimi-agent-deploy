@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fetchMarketDailyHistory } from "../api/lib/momentum-pullback/fetcher";
 import { runWalkForward } from "../api/lib/momentum-pullback/screener";
-import type { MarketBar, ScreenerConfig, WalkForwardSignal } from "../api/lib/momentum-pullback/types";
+import type { ScreenerConfig } from "../api/lib/momentum-pullback/types";
 
 const CACHE_DIR = path.resolve(".cache/tushare/market");
 
@@ -35,57 +35,14 @@ function avg(arr: number[]): number {
   return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
 }
 
-function segmentStats(signals: WalkForwardSignal[]) {
-  if (signals.length === 0) {
-    return {
-      count: 0,
-      winRateOpen: 0,
-      winRateClose: 0,
-      avgOpenReturn: 0,
-      avgCloseReturn: 0,
-      maxDrawdownOpen: 0,
-    };
-  }
-  const winsOpen = signals.filter((s) => s.openReturn > 0).length;
-  const winsClose = signals.filter((s) => s.closeReturn > 0).length;
+interface RunConfig {
+  label: string;
+  cfg: Partial<ScreenerConfig>;
+}
+
+function buildBaseConfig(overrides: Partial<ScreenerConfig>): ScreenerConfig {
   return {
-    count: signals.length,
-    winRateOpen: (winsOpen / signals.length) * 100,
-    winRateClose: (winsClose / signals.length) * 100,
-    avgOpenReturn: avg(signals.map((s) => s.openReturn)),
-    avgCloseReturn: avg(signals.map((s) => s.closeReturn)),
-    maxDrawdownOpen: Math.min(...signals.map((s) => s.openReturn)),
-  };
-}
-
-function isUnbuyableLimitUp(signal: WalkForwardSignal, bar: MarketBar, prevBar?: MarketBar): boolean {
-  if (!prevBar) return false;
-  // 典型 10% 涨停：收盘价较前一日涨 ≥9.8%
-  const isLimitUp = bar.close >= prevBar.close * 1.098;
-  // 当天最高价成交（一字板/T 字板等）
-  const atDayHigh = bar.close >= bar.high * 0.999 || signal.entryPrice >= bar.high * 0.999;
-  return isLimitUp && atDayHigh;
-}
-
-async function runBacktest(
-  startDate: string,
-  endDate: string,
-  entryMode: "close" | "breakout" | "gapUp",
-) {
-  const tradeDates = getCachedTradeDates(startDate, endDate);
-  if (tradeDates.length === 0) {
-    console.log(`[${entryMode}] 指定区间无本地缓存数据`);
-    return;
-  }
-  console.log(
-    `[${entryMode}] 回测区间 ${tradeDates[0]} ~ ${tradeDates[tradeDates.length - 1]}，共 ${tradeDates.length} 个交易日（全部来自本地缓存）`,
-  );
-
-  const marketBars = await fetchMarketDailyHistory(tradeDates, 5);
-  const { names, industries } = readStockBasicMaps();
-
-  const cfg: ScreenerConfig = {
-    tradeDate: tradeDates[0],
+    tradeDate: "20240102",
     universeSize: 300,
     topCount: 10,
     minSlopeAngle: 40,
@@ -99,59 +56,67 @@ async function runBacktest(
     takeProfitPct: 0,
     weights: { trend: 0.4, breakout: 0.3, volume: 0.2, sector: 0.1 },
     backtestDays: 240,
-    entryMode,
+    entryMode: "breakout",
     entryLookbackDays: 20,
     entryBreakoutMult: 1.001,
-  };
+    ...overrides,
+  } as ScreenerConfig;
+}
 
-  const result = runWalkForward(marketBars, names, industries, cfg, tradeDates);
-
-  // 构建 ticker -> date -> {bar, prevBar}
-  const dateBarMap = new Map<string, Map<string, { bar: MarketBar; prev?: MarketBar }>>();
-  for (const [ticker, bars] of marketBars) {
-    const map = new Map<string, { bar: MarketBar; prev?: MarketBar }>();
-    for (let i = 0; i < bars.length; i++) {
-      map.set(bars[i].date, { bar: bars[i], prev: bars[i - 1] });
-    }
-    dateBarMap.set(ticker, map);
+async function runBacktest(startDate: string, endDate: string, cfg: ScreenerConfig) {
+  const tradeDates = getCachedTradeDates(startDate, endDate);
+  if (tradeDates.length === 0) {
+    throw new Error("指定区间无本地缓存数据");
   }
+  const marketBars = await fetchMarketDailyHistory(tradeDates, 5);
+  const { names, industries } = readStockBasicMaps();
+  cfg.tradeDate = tradeDates[0];
+  return runWalkForward(marketBars, names, industries, cfg, tradeDates);
+}
 
-  const buyableSignals = result.signals.filter((s) => {
-    const entry = dateBarMap.get(s.ticker)?.get(s.date);
-    if (!entry) return true; // 没有日线就保留，避免误杀
-    return !isUnbuyableLimitUp(s, entry.bar, entry.prev);
-  });
+function format(n: number) {
+  return `${n > 0 ? "+" : ""}${n.toFixed(2)}%`;
+}
 
-  const rawStats = segmentStats(result.signals);
-  const filteredStats = segmentStats(buyableSignals);
-
-  console.log(`\n[${entryMode}] 原始信号数: ${result.signals.length}`);
-  console.log(
-    `[${entryMode}] 原始 T+1 收盘胜率: ${rawStats.winRateClose.toFixed(2)}%，均收益: ${rawStats.avgCloseReturn.toFixed(2)}%`,
-  );
-  console.log(
-    `[${entryMode}] 去掉涨停/买不到后信号数: ${filteredStats.count}（剔除 ${result.signals.length - filteredStats.count} 条）`,
-  );
-  console.log(
-    `[${entryMode}] 去涨停后 T+1 收盘胜率: ${filteredStats.winRateClose.toFixed(2)}%，均收益: ${filteredStats.avgCloseReturn.toFixed(2)}%`,
-  );
-  console.log(
-    `[${entryMode}] 去涨停后 T+1 开盘胜率: ${filteredStats.winRateOpen.toFixed(2)}%，开盘均收益: ${filteredStats.avgOpenReturn.toFixed(2)}%`,
-  );
-  console.log(`[${entryMode}] 去涨停后最大开盘回撤: ${filteredStats.maxDrawdownOpen.toFixed(2)}%`);
-  console.log("");
-  return { raw: result, buyable: buyableSignals };
+async function runVariation(startDate: string, endDate: string, rc: RunConfig) {
+  const cfg = buildBaseConfig(rc.cfg);
+  const result = await runBacktest(startDate, endDate, cfg);
+  const winsOpen = result.signals.filter((s) => s.openReturn > 0).length;
+  const winsClose = result.signals.filter((s) => s.closeReturn > 0).length;
+  return {
+    label: rc.label,
+    signals: result.totalSignals,
+    openWinRate: result.totalSignals ? (winsOpen / result.totalSignals) * 100 : 0,
+    closeWinRate: result.totalSignals ? (winsClose / result.totalSignals) * 100 : 0,
+    avgOpenReturn: result.overall.avgOpenReturn,
+    avgCloseReturn: result.overall.avgCloseReturn,
+    maxDd: result.overall.maxDrawdownOpen,
+  };
 }
 
 async function main() {
   const startDate = process.argv[2] || "20210104";
   const endDate = process.argv[3] || "20260630";
-  const mode = (process.argv[4] || "breakout") as "close" | "breakout" | "gapUp";
-  if (!["close", "breakout", "gapUp"].includes(mode)) {
-    console.error("mode 必须是 close / breakout / gapUp 之一");
-    process.exit(1);
+
+  const variations: RunConfig[] = [
+    { label: "基准（无过滤，止损-3%，无止盈）", cfg: {} },
+    { label: "① 排除ST+低价+涨停买不到，止损-3%", cfg: { excludeSt: true, minPrice: 5, excludeLimitUp: true } },
+    { label: "② 在①基础上，开盘止损-3%", cfg: { excludeSt: true, minPrice: 5, excludeLimitUp: true, stopLossPct: -3 } },
+    { label: "③ 在①基础上，开盘止损-5%", cfg: { excludeSt: true, minPrice: 5, excludeLimitUp: true, stopLossPct: -5 } },
+    { label: "④ 在③基础上，止盈8%", cfg: { excludeSt: true, minPrice: 5, excludeLimitUp: true, stopLossPct: -5, takeProfitPct: 8 } },
+    { label: "⑤ 在③基础上，止盈10%", cfg: { excludeSt: true, minPrice: 5, excludeLimitUp: true, stopLossPct: -5, takeProfitPct: 10 } },
+  ];
+
+  console.log(`回测区间 ${startDate} ~ ${endDate}，breakout 模式\n`);
+  console.log("方案 | 信号数 | 开盘胜率 | 退出胜率 | 开盘均收益 | 退出均收益 | 最大开盘回撤");
+  console.log("---|---|---|---|---|---|---");
+
+  for (const v of variations) {
+    const r = await runVariation(startDate, endDate, v);
+    console.log(
+      `${r.label} | ${r.signals} | ${r.openWinRate.toFixed(2)}% | ${r.closeWinRate.toFixed(2)}% | ${format(r.avgOpenReturn)} | ${format(r.avgCloseReturn)} | ${format(r.maxDd)}`,
+    );
   }
-  await runBacktest(startDate, endDate, mode);
 }
 
 main().catch((e) => {

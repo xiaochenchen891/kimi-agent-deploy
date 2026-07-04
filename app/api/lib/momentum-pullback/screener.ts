@@ -40,6 +40,16 @@ function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
 }
 
+function isStStock(name: string): boolean {
+  return name.startsWith("*ST") || name.startsWith("ST") || name.startsWith("退市");
+}
+
+function isLimitUpBar(bar: MarketBar, prevClose: number): boolean {
+  if (!prevClose) return false;
+  // 收盘价接近最高价，且较前一日涨幅 ≥9.8%，视为涨停/买不到
+  return bar.close >= prevClose * 1.098 && bar.close >= bar.high * 0.999;
+}
+
 function entryLookback(cfg: ScreenerConfig): number {
   return cfg.entryLookbackDays ?? cfg.lookbackDays;
 }
@@ -129,7 +139,8 @@ export function scoreBreakout(
 ): { score: number; distanceToHigh: number } {
   const lookbackHigh = Math.max(...bars.slice(-cfg.lookbackDays).map((b) => b.high));
   const distanceToHigh = toPctChange(bar.close, lookbackHigh);
-  const score = bar.close >= lookbackHigh * 0.999
+  const ratio = cfg.minCloseToHighRatio ?? 0.999;
+  const score = bar.close >= lookbackHigh * ratio
     ? 100
     : Math.max(0, 100 + distanceToHigh * 20);
   return { score: clamp(score, 0, 100), distanceToHigh };
@@ -187,25 +198,30 @@ function passesEntryFilters(
 ): boolean {
   if (bars.length < cfg.lookbackDays) return false;
 
-  const lookbackHigh = Math.max(...bars.slice(-cfg.lookbackDays).map((b) => b.high));
-  if (bar.close < lookbackHigh * 0.999) return false;
-
   const ratio = volumeExpansionRatio(bars);
   if (ratio < cfg.minVolumeExpansion) return false;
+
+  if (trend.return10d < cfg.min10DayReturn || trend.return10d > cfg.max10DayReturn) return false;
+
+  if (trend.score < cfg.minTrendScore) return false;
+
+  // gapUp 模式：只要求开盘买入，不强制收盘创新高/收阳线
+  if (cfg.entryMode === "gapUp") return true;
+
+  const lookbackHigh = Math.max(...bars.slice(-cfg.lookbackDays).map((b) => b.high));
+  if (bar.close < lookbackHigh * (cfg.minCloseToHighRatio ?? 0.999)) return false;
 
   if (bar.close <= bar.open) return false;
 
   const bodySize = ((bar.close - bar.open) / bar.open) * 100;
   if (bodySize < cfg.minBodySize) return false;
 
-  if (trend.return10d < cfg.min10DayReturn || trend.return10d > cfg.max10DayReturn) return false;
-
-  if (trend.score < cfg.minTrendScore) return false;
-
   return true;
 }
 
 function backtestStock(bars: MarketBar[], cfg: ScreenerConfig): BacktestStats {
+  const isGapUp = cfg.entryMode === "gapUp";
+  const sameDayExit = cfg.exitMode === "sameDay";
   const minHistory = Math.max(30, cfg.lookbackDays + 1);
   if (bars.length < minHistory) {
     return {
@@ -220,23 +236,37 @@ function backtestStock(bars: MarketBar[], cfg: ScreenerConfig): BacktestStats {
   }
 
   const signals: { openRet: number; closeRet: number }[] = [];
+  const maxI = sameDayExit ? bars.length : bars.length - 1;
 
-  for (let i = cfg.lookbackDays; i < bars.length - 1; i++) {
-    const window = bars.slice(0, i + 1);
-    const trend = scoreTrend(window, cfg);
+  for (let i = cfg.lookbackDays; i < maxI; i++) {
     const last = bars[i];
+    // gapUp 用 T-1 日收盘前的数据做过滤，避免用当天收盘价/成交量偷看未来
+    const filterIdx = isGapUp ? i - 1 : i;
+    if (filterIdx < cfg.lookbackDays - 1) continue;
+    const filterWindow = bars.slice(0, filterIdx + 1);
+    const filterBar = bars[filterIdx];
+    const trend = scoreTrend(filterWindow, cfg);
 
-    if (!passesEntryFilters(last, window, trend, cfg)) continue;
+    if (!passesEntryFilters(filterBar, filterWindow, trend, cfg)) continue;
 
     const priorLookbackHigh = Math.max(...bars.slice(Math.max(0, i - entryLookback(cfg)), i).map((b) => b.high));
     const entryPrice = computeEntryPrice(last, priorLookbackHigh, cfg);
     if (entryPrice > last.high) continue; // 突破价当天未触及，不买入
 
-    const next = bars[i + 1];
-    const openRet = toPctChange(next.open, entryPrice);
-    const rawCloseRet = toPctChange(next.close, entryPrice);
-    const closeRet = applyStopLossTakeProfit(rawCloseRet, cfg);
-    signals.push({ openRet, closeRet });
+    if (sameDayExit) {
+      const ret = applyIntradayStopLossTakeProfit(entryPrice, last, cfg);
+      signals.push({ openRet: ret, closeRet: ret });
+    } else if (cfg.exitMode === "nextOpen") {
+      const next = bars[i + 1];
+      const ret = toPctChange(next.open, entryPrice);
+      signals.push({ openRet: ret, closeRet: ret });
+    } else {
+      const next = bars[i + 1];
+      const openRet = toPctChange(next.open, entryPrice);
+      const rawCloseRet = toPctChange(next.close, entryPrice);
+      const closeRet = applyStopLossTakeProfit(openRet, rawCloseRet, cfg);
+      signals.push({ openRet, closeRet });
+    }
   }
 
   if (signals.length === 0) {
@@ -287,6 +317,12 @@ export function screenCandidates(
     if (cfg.maxLimitUp !== undefined && breadth.limitUp > cfg.maxLimitUp) {
       return { tradeDate: cfg.tradeDate, totalScreened: 0, avgScore: 0, candidates: [] };
     }
+    if (cfg.minMarketAdvancerRatio !== undefined) {
+      const total = breadth.advancers + breadth.decliners + breadth.flat;
+      if (total > 0 && breadth.advancers / total < cfg.minMarketAdvancerRatio) {
+        return { tradeDate: cfg.tradeDate, totalScreened: 0, avgScore: 0, candidates: [] };
+      }
+    }
   }
 
   // 1. 计算行业 5 日涨幅
@@ -294,17 +330,34 @@ export function screenCandidates(
 
   // 2. 计算每只股票评分
   const scored: Candidate[] = [];
+  const isGapUp = cfg.entryMode === "gapUp";
   for (const [ticker, bars] of tickerBars) {
     if (bars.length < cfg.lookbackDays) continue;
 
-    const trend = scoreTrend(bars, cfg);
-    if (trend.return10d < cfg.min10DayReturn || trend.return10d > cfg.max10DayReturn) continue;
-
     const last = bars[bars.length - 1];
-    if (!passesEntryFilters(last, bars, trend, cfg)) continue;
+    const name = names.get(ticker) || "";
+    if (cfg.excludeSt && isStStock(name)) continue;
+    if (cfg.minPrice !== undefined && last.close < cfg.minPrice) continue;
+    const prevClose = bars[bars.length - 2]?.close;
+    if (cfg.excludeLimitUp && isLimitUpBar(last, prevClose)) continue;
 
-    const breakout = scoreBreakout(last, bars, cfg);
-    const volScore = scoreVolume(bars);
+    // gapUp 模式用 T-1 日收盘前数据做过滤，避免用 T 日收盘价偷看未来
+    const filterBar = isGapUp ? bars[bars.length - 2] : last;
+    const filterBars = isGapUp ? bars.slice(0, -1) : bars;
+    if (!filterBar) continue;
+
+    // 先用廉价条件过滤，避免对每个股票重复计算趋势分
+    if (filterBars.length < 11) continue;
+    const return10d = toPctChange(filterBar.close, filterBars[filterBars.length - 11].close);
+    if (return10d < cfg.min10DayReturn || return10d > cfg.max10DayReturn) continue;
+
+    const trend = scoreTrend(filterBars, cfg);
+    if (trend.score < cfg.minTrendScore) continue;
+
+    if (!passesEntryFilters(filterBar, filterBars, trend, cfg)) continue;
+
+    const breakout = scoreBreakout(filterBar, filterBars, cfg);
+    const volScore = scoreVolume(filterBars);
     const sectorScore = scoreSector(industryReturns, industries.get(ticker) || "");
 
     const subScores: SubScores = {
@@ -330,6 +383,12 @@ export function screenCandidates(
       subScores.breakout * activeWeights.breakout +
       subScores.volume * activeWeights.volume +
       (subScores.sector ?? 0) * activeWeights.sector;
+
+    if (cfg.minTotalScore !== undefined && totalScore < cfg.minTotalScore) continue;
+    if (
+      cfg.minIndustryRankPct !== undefined &&
+      (sectorScore === null || sectorScore < cfg.minIndustryRankPct)
+    ) continue;
 
     const bodySize = ((last.close - last.open) / last.open) * 100;
     const backtest = backtestStock(bars, cfg);
@@ -415,10 +474,36 @@ function bucketBy(
   return result;
 }
 
-function applyStopLossTakeProfit(rawReturn: number, cfg: ScreenerConfig): number {
-  if (rawReturn < cfg.stopLossPct) return cfg.stopLossPct;
-  if (cfg.takeProfitPct > 0 && rawReturn > cfg.takeProfitPct) return cfg.takeProfitPct;
-  return rawReturn;
+/**
+ * 计算次日退出收益：
+ * 1. 若次日开盘已跌破止损线，按开盘价止损（更贴合实盘隔夜风险）；
+ * 2. 否则按收盘价止盈/止损。
+ */
+function applyStopLossTakeProfit(openReturn: number, rawCloseReturn: number, cfg: ScreenerConfig): number {
+  if (openReturn <= cfg.stopLossPct) return openReturn;
+  if (cfg.takeProfitPct > 0 && rawCloseReturn >= cfg.takeProfitPct) return cfg.takeProfitPct;
+  return rawCloseReturn;
+}
+
+/**
+ * 计算 T 日盘中退出收益：
+ * 1. 若盘中低点触及止损，按止损价退出；
+ * 2. 否则若盘中高点触及止盈，按止盈价退出；
+ * 3. 否则按收盘价退出。
+ * 当止损/止盈区间同时被触及时，保守按止损处理。
+ */
+function applyIntradayStopLossTakeProfit(entryPrice: number, bar: MarketBar, cfg: ScreenerConfig): number {
+  const stopPrice = entryPrice * (1 + cfg.stopLossPct / 100);
+  if (bar.low <= stopPrice) {
+    return toPctChange(stopPrice, entryPrice);
+  }
+  if (cfg.takeProfitPct > 0) {
+    const tpPrice = entryPrice * (1 + cfg.takeProfitPct / 100);
+    if (bar.high >= tpPrice) {
+      return toPctChange(tpPrice, entryPrice);
+    }
+  }
+  return toPctChange(bar.close, entryPrice);
 }
 
 export function runWalkForward(
@@ -442,10 +527,12 @@ export function runWalkForward(
   }
 
   const signals: WalkForwardSignal[] = [];
+  const sameDayExit = cfg.exitMode === "sameDay";
+  const dateLoopEnd = sameDayExit ? tradeDates.length : tradeDates.length - 1;
 
-  for (let di = 0; di < tradeDates.length - 1; di++) {
+  for (let di = 0; di < dateLoopEnd; di++) {
     const date = tradeDates[di];
-    const exitDate = tradeDates[di + 1];
+    const exitDate = sameDayExit ? date : tradeDates[di + 1];
     cfg.tradeDate = date;
 
     // 构建截至 date 的 bars
@@ -477,9 +564,24 @@ export function runWalkForward(
       const entryPrice = computeEntryPrice(tBar, priorLookbackHigh, cfg);
       if (entryPrice > tBar.high) continue; // 突破价当天未触及，不买入
 
-      const openReturn = toPctChange(nextBar.open, entryPrice);
-      const rawCloseReturn = toPctChange(nextBar.close, entryPrice);
-      const closeReturn = applyStopLossTakeProfit(rawCloseReturn, cfg);
+      let openReturn: number;
+      let closeReturn: number;
+      let nextOpen = nextBar.open;
+      let nextClose = nextBar.close;
+      if (sameDayExit) {
+        const ret = applyIntradayStopLossTakeProfit(entryPrice, tBar, cfg);
+        openReturn = ret;
+        closeReturn = ret;
+        nextOpen = tBar.open;
+        nextClose = tBar.close;
+      } else if (cfg.exitMode === "nextOpen") {
+        openReturn = toPctChange(nextBar.open, entryPrice);
+        closeReturn = openReturn;
+      } else {
+        openReturn = toPctChange(nextBar.open, entryPrice);
+        const rawCloseReturn = toPctChange(nextBar.close, entryPrice);
+        closeReturn = applyStopLossTakeProfit(openReturn, rawCloseReturn, cfg);
+      }
 
       signals.push({
         date,
@@ -488,8 +590,8 @@ export function runWalkForward(
         name: c.name,
         industry: c.industry,
         close: c.close,
-        nextOpen: nextBar.open,
-        nextClose: nextBar.close,
+        nextOpen,
+        nextClose,
         return10d: c.return10d,
         distanceToHigh: c.distanceToHigh,
         bodySize: c.bodySize,

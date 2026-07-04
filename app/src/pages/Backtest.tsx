@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -63,20 +63,30 @@ export default function Backtest() {
   const [topCount, setTopCount] = useState(10);
   const [lookbackDays, setLookbackDays] = useState(20);
   const [minSlopeAngle, setMinSlopeAngle] = useState(40);
-  const [minVolumeExpansion, setMinVolumeExpansion] = useState(1.2);
+  const [minVolumeExpansion, setMinVolumeExpansion] = useState(1.5);
   const [minBodySize, setMinBodySize] = useState(2);
-  const [min10DayReturn, setMin10DayReturn] = useState(18);
+  const [min10DayReturn, setMin10DayReturn] = useState(30);
   const [max10DayReturn, setMax10DayReturn] = useState(80);
   const [minTrendScore, setMinTrendScore] = useState(60);
-  const [stopLossPct, setStopLossPct] = useState(-3);
+  const [minTotalScore, setMinTotalScore] = useState(75);
+  const [minIndustryRankPct, setMinIndustryRankPct] = useState(40);
+  const [minMarketAdvancerRatio, setMinMarketAdvancerRatio] = useState(0.35);
+  const [stopLossPct, setStopLossPct] = useState(-5);
   const [takeProfitPct, setTakeProfitPct] = useState(0);
-  const [entryMode, setEntryMode] = useState<"close" | "breakout" | "gapUp">("close");
+  const [entryMode, setEntryMode] = useState<"close" | "breakout" | "gapUp">("breakout");
+  const [exitMode, setExitMode] = useState<"nextClose" | "nextOpen" | "sameDay">("nextOpen");
   const [todayMode, setTodayMode] = useState<"breakout" | "gapUp" | "close">("breakout");
   const [entryLookbackDays, setEntryLookbackDays] = useState(20);
   const [entryBreakoutMult, setEntryBreakoutMult] = useState(1.001);
   const [weights, setWeights] = useState(DEFAULT_WEIGHTS);
   const [maxAdvancers, setMaxAdvancers] = useState(10000);
   const [maxLimitUp, setMaxLimitUp] = useState(1000);
+  const [excludeSt, setExcludeSt] = useState(true);
+  const [minPrice, setMinPrice] = useState(5);
+  const [excludeLimitUp, setExcludeLimitUp] = useState(false);
+  const [minCloseToHighRatio, setMinCloseToHighRatio] = useState(0.999);
+  const [desktopNotifyEnabled, setDesktopNotifyEnabled] = useState(false);
+  const notifiedRef = useRef(false);
 
   const [wfStartDate, setWfStartDate] = useState("20260401");
   const [wfEndDate, setWfEndDate] = useState("20260630");
@@ -99,14 +109,22 @@ export default function Backtest() {
     min10DayReturn,
     max10DayReturn,
     minTrendScore,
+    minTotalScore,
+    minIndustryRankPct,
+    minMarketAdvancerRatio,
     stopLossPct,
     takeProfitPct,
     entryMode,
+    exitMode,
     entryLookbackDays,
     entryBreakoutMult,
     weights: normalizedWeights,
     maxAdvancers: maxAdvancers < 10000 ? maxAdvancers : undefined,
     maxLimitUp: maxLimitUp < 1000 ? maxLimitUp : undefined,
+    excludeSt,
+    minPrice,
+    excludeLimitUp,
+    minCloseToHighRatio,
   };
 
   const walkForwardInput = {
@@ -150,6 +168,21 @@ export default function Backtest() {
     });
   }, [todayMode]);
 
+  useEffect(() => {
+    if (
+      todayResult &&
+      todayResult.candidates.length > 0 &&
+      !notifiedRef.current &&
+      Notification.permission === "granted"
+    ) {
+      notifiedRef.current = true;
+      new Notification("突破新高信号", {
+        body: `今日选出 ${todayResult.candidates.length} 只候选，请查看买入参考价`,
+        icon: "/favicon.ico",
+      });
+    }
+  }, [todayResult]);
+
   const runWalkForward = async () => {
     try {
       const { data, error } = await refetchWf();
@@ -165,20 +198,28 @@ export default function Backtest() {
     setTopCount(10);
     setLookbackDays(20);
     setMinSlopeAngle(40);
-    setMinVolumeExpansion(1.2);
+    setMinVolumeExpansion(1.5);
     setMinBodySize(2);
-    setMin10DayReturn(18);
+    setMin10DayReturn(30);
     setMax10DayReturn(80);
     setMinTrendScore(60);
-    setStopLossPct(-3);
+    setMinTotalScore(75);
+    setMinIndustryRankPct(40);
+    setMinMarketAdvancerRatio(0.35);
+    setStopLossPct(-5);
     setTakeProfitPct(0);
-    setEntryMode("close");
+    setEntryMode("breakout");
+    setExitMode("nextOpen");
     setEntryLookbackDays(20);
     setEntryBreakoutMult(1.001);
     setWeights(DEFAULT_WEIGHTS);
     setMaxAdvancers(10000);
     setMaxLimitUp(1000);
-    toast.info("已加载突破新高默认参数");
+    setExcludeSt(true);
+    setMinPrice(5);
+    setExcludeLimitUp(false);
+    setMinCloseToHighRatio(0.999);
+    toast.info("已加载优化默认参数");
   };
 
   const activeFilterDesc = [
@@ -188,11 +229,18 @@ export default function Backtest() {
     `实体≥${minBodySize}%`,
     `10日涨幅${min10DayReturn}-${max10DayReturn}%`,
     `趋势分≥${minTrendScore}`,
+    `总分≥${minTotalScore}`,
+    `行业前${minIndustryRankPct}%`,
+    `涨跌比≥${(minMarketAdvancerRatio * 100).toFixed(0)}%`,
     `止损${stopLossPct}%`,
     takeProfitPct > 0 ? `止盈${takeProfitPct}%` : "",
     entryMode === "close" ? "收盘买入" : entryMode === "breakout" ? "突破买入" : "跳空买入",
+    exitMode === "nextOpen" ? "T+1开盘卖" : exitMode === "nextClose" ? "T+1收盘卖" : "T日盘中卖",
     maxAdvancers < 10000 ? `上涨家数≤${maxAdvancers}` : "",
     maxLimitUp < 1000 ? `涨停≤${maxLimitUp}` : "",
+    excludeSt ? "排除ST" : "",
+    minPrice > 0 ? `股价≥${minPrice}` : "",
+    excludeLimitUp ? "排除涨停" : "",
   ].filter(Boolean).join(" + ") || "无额外过滤";
 
   return (
@@ -203,7 +251,7 @@ export default function Backtest() {
             <div className="flex items-center gap-3">
               <LineChart className="w-7 h-7 text-indigo-500" />
               <h1 className="text-xl font-bold">突破新高回测系统</h1>
-              <Badge variant="outline" className="text-xs">T收盘买入 → T+1收盘卖出</Badge>
+              <Badge variant="outline" className="text-xs">T日触发价买入 → T+1收盘卖出</Badge>
             </div>
             <Link to="/" className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-medium flex items-center gap-1 transition">
               <ArrowLeft className="w-4 h-4" /> 返回首页
@@ -221,7 +269,7 @@ export default function Backtest() {
             </h2>
             <p className="text-sm text-indigo-800/80 leading-relaxed">
               在 10 日涨幅靠前的强势股中，寻找收盘价创近 N 日新高、量能显著放大、收出阳线且实体较大的标的；
-              于 T 日收盘买入，T+1 日收盘卖出。系统会对候选股进行趋势 / 突破 / 量能 / 板块 四维评分，
+              于 T 日突破触发价买入，T+1 日收盘卖出。系统会对候选股进行趋势 / 突破 / 量能 / 板块 四维评分，
               并统计历史上相同条件的次日表现。
             </p>
             <div className="rounded-lg bg-white/70 border border-indigo-100 p-3 text-sm text-indigo-900/80 leading-relaxed">
@@ -258,6 +306,21 @@ export default function Backtest() {
                 <Button onClick={() => refetchToday()} disabled={isTodayFetching} variant="secondary" size="sm" className="gap-1">
                   {isTodayFetching ? <Loader2 className="w-3 h-3 animate-spin" /> : <Search className="w-3 h-3" />}
                   刷新
+                </Button>
+                <Button
+                  onClick={async () => {
+                    const permission = await Notification.requestPermission();
+                    if (permission === "granted") {
+                      setDesktopNotifyEnabled(true);
+                      toast.success("已开启桌面通知");
+                    } else {
+                      toast.error("未获得通知权限");
+                    }
+                  }}
+                  variant="outline"
+                  size="sm"
+                >
+                  {desktopNotifyEnabled ? "桌面通知已开启" : "开启桌面通知"}
                 </Button>
               </div>
             </div>
@@ -447,6 +510,18 @@ export default function Backtest() {
                 </select>
               </div>
               <div className="space-y-2">
+                <Label className="text-xs">卖出方式</Label>
+                <select
+                  value={exitMode}
+                  onChange={(e) => setExitMode(e.target.value as "nextClose" | "nextOpen" | "sameDay")}
+                  className="w-full h-9 rounded-md border border-input bg-transparent px-2 text-xs"
+                >
+                  <option value="nextOpen">T+1 开盘即卖</option>
+                  <option value="nextClose">T+1 收盘卖出</option>
+                  <option value="sameDay">T 日盘中止盈止损（实验）</option>
+                </select>
+              </div>
+              <div className="space-y-2">
                 <Label className="text-xs">市场情绪：上涨家数 ≤ {maxAdvancers < 10000 ? maxAdvancers : "不限"}</Label>
                 <Slider value={[maxAdvancers]} min={0} max={5000} step={100} onValueChange={([v]) => setMaxAdvancers(v)} />
               </div>
@@ -454,6 +529,53 @@ export default function Backtest() {
                 <Label className="text-xs">市场情绪：涨停家数 ≤ {maxLimitUp < 1000 ? maxLimitUp : "不限"}</Label>
                 <Slider value={[maxLimitUp]} min={0} max={300} step={10} onValueChange={([v]) => setMaxLimitUp(v)} />
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-2">
+                <Label className="text-xs">最小总分 {minTotalScore}</Label>
+                <Slider value={[minTotalScore]} min={0} max={100} step={1} onValueChange={([v]) => setMinTotalScore(v)} />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">行业动量过滤 前 {minIndustryRankPct}%</Label>
+                <Slider value={[minIndustryRankPct]} min={0} max={100} step={5} onValueChange={([v]) => setMinIndustryRankPct(v)} />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">市场广度过滤 涨跌比 ≥ {(minMarketAdvancerRatio * 100).toFixed(0)}%</Label>
+                <Slider value={[minMarketAdvancerRatio]} min={0} max={1} step={0.05} onValueChange={([v]) => setMinMarketAdvancerRatio(Number(v.toFixed(2)))} />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+              <div className="flex items-center gap-2 h-9">
+                <input
+                  id="excludeSt"
+                  type="checkbox"
+                  checked={excludeSt}
+                  onChange={(e) => setExcludeSt(e.target.checked)}
+                  className="h-4 w-4 rounded border-gray-300"
+                />
+                <Label htmlFor="excludeSt" className="text-xs">排除 ST/*ST/退市股</Label>
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs">最小股价 {minPrice > 0 ? `${minPrice} 元` : "不限"}</Label>
+                <Slider value={[minPrice]} min={0} max={20} step={1} onValueChange={([v]) => setMinPrice(v)} />
+              </div>
+              <div className="flex items-center gap-2 h-9">
+                <input
+                  id="excludeLimitUp"
+                  type="checkbox"
+                  checked={excludeLimitUp}
+                  onChange={(e) => setExcludeLimitUp(e.target.checked)}
+                  className="h-4 w-4 rounded border-gray-300"
+                />
+                <Label htmlFor="excludeLimitUp" className="text-xs">排除涨停/买不到</Label>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label className="text-xs">收盘需达到前高比例 {(minCloseToHighRatio * 100).toFixed(1)}%（默认 99.9%）</Label>
+              <Slider value={[minCloseToHighRatio]} min={0.95} max={1} step={0.001} onValueChange={([v]) => setMinCloseToHighRatio(Number(v.toFixed(3)))} />
             </div>
 
             {entryMode !== "close" && (
@@ -525,18 +647,18 @@ export default function Backtest() {
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              使用左侧参数在指定日期区间逐日选股，统计 T 日收盘买入、T+1 日收盘卖出的胜率与平均收益（已应用止损止盈）。
+              使用左侧参数在指定日期区间逐日选股，统计 T 日买入、T+1 日卖出的胜率与平均收益。止损按次日开盘价执行（若开盘已破止损线则按开盘止损），止盈按收盘价执行。
               若「结束日期」与「开始日期」相同，则只验证这一天的开盘入选股票及次日表现。会消耗 Tushare 配额，请控制区间长度。
             </p>
 
             {wfResult && (
               <div className="space-y-4 pt-2">
                 <div className="rounded-lg border bg-slate-50/50 p-3">
-                  <div className="text-xs font-medium text-slate-600 mb-2">节奏：T日收盘买入 → T+1日收盘卖出</div>
+                  <div className="text-xs font-medium text-slate-600 mb-2">节奏：T日买入 → T+1日退出（开盘止损 / 收盘止盈）</div>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                     <StatCard icon={<BarChart3 className="w-5 h-5 text-indigo-400" />} label="总信号数" value={`${wfResult.totalSignals}`} />
-                    <StatCard icon={<Activity className="w-5 h-5 text-emerald-400" />} label="T+1收盘胜率" value={`${wfResult.overall.winRateClose.toFixed(1)}%`} />
-                    <StatCard icon={<TrendingUp className="w-5 h-5 text-red-400" />} label="T+1收盘均收益" value={formatPct(wfResult.overall.avgCloseReturn)} />
+                    <StatCard icon={<Activity className="w-5 h-5 text-emerald-400" />} label="T+1退出胜率" value={`${wfResult.overall.winRateClose.toFixed(1)}%`} />
+                    <StatCard icon={<TrendingUp className="w-5 h-5 text-red-400" />} label="T+1退出均收益" value={formatPct(wfResult.overall.avgCloseReturn)} />
                     <StatCard icon={<PieChart className="w-5 h-5 text-amber-400" />} label="T+1最大开盘回撤" value={formatPct(wfResult.overall.maxDrawdownOpen)} />
                   </div>
                 </div>
@@ -589,8 +711,8 @@ function BucketTable({ title, rows }: { title: string; rows: { label: string; st
               <TableHead>区间</TableHead>
               <TableHead className="text-right">信号数</TableHead>
               <TableHead className="text-right">开盘胜率</TableHead>
-              <TableHead className="text-right">收盘胜率</TableHead>
-              <TableHead className="text-right">收盘均收益</TableHead>
+              <TableHead className="text-right">退出胜率</TableHead>
+              <TableHead className="text-right">退出均收益</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

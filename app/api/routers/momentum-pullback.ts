@@ -27,19 +27,27 @@ const baseParamsSchema = {
   topCount: z.number().min(1).max(100).default(10),
   minSlopeAngle: z.number().min(20).max(80).default(40),
   lookbackDays: z.number().min(5).max(120).default(20),
-  minVolumeExpansion: z.number().min(1).max(10).default(1.2),
+  minVolumeExpansion: z.number().min(1).max(10).default(1.5),
   minBodySize: z.number().min(0).max(20).default(2),
-  min10DayReturn: z.number().min(5).max(50).default(18),
+  min10DayReturn: z.number().min(5).max(50).default(30),
   max10DayReturn: z.number().min(30).max(150).default(80),
   minTrendScore: z.number().min(0).max(100).default(60),
-  stopLossPct: z.number().min(-20).max(0).default(-3),
+  stopLossPct: z.number().min(-20).max(0).default(-5),
   takeProfitPct: z.number().min(0).max(50).default(0),
-  entryMode: z.enum(["close", "breakout", "gapUp"]).default("close"),
+  entryMode: z.enum(["close", "breakout", "gapUp"]).default("breakout"),
   entryLookbackDays: z.number().min(5).max(120).optional(),
   entryBreakoutMult: z.number().min(1).max(1.05).optional(),
   weights: weightsSchema,
   maxAdvancers: z.number().min(0).max(10000).optional(),
   maxLimitUp: z.number().min(0).max(1000).optional(),
+  excludeSt: z.boolean().default(true),
+  minPrice: z.number().min(0).max(1000).default(5),
+  excludeLimitUp: z.boolean().default(false),
+  exitMode: z.enum(["nextClose", "nextOpen", "sameDay"]).default("nextOpen"),
+  minCloseToHighRatio: z.number().min(0.9).max(1).default(0.999),
+  minTotalScore: z.number().min(0).max(100).default(75),
+  minIndustryRankPct: z.number().min(0).max(100).default(40),
+  minMarketAdvancerRatio: z.number().min(0).max(1).default(0.35),
 };
 
 const walkForwardInputSchema = z.object({
@@ -168,21 +176,33 @@ export const momentumPullbackRouter = createRouter({
 
     if (startDate === endDate) {
       // 单日验证：自动包含下一交易日用于计算次日收益，同时多取前 30 日保证指标计算
-      const idx = allDates.findIndex((d) => d <= startDate);
+      let idx = allDates.findIndex((d) => d <= startDate);
       if (idx === -1 || idx === 0) {
         throw new Error("无法获取该交易日或下一交易日");
       }
+      // 若 startDate 不是交易日，对齐到其后第一个交易日
+      if (allDates[idx] < startDate && idx > 0) {
+        idx -= 1;
+      }
+      const tradeDate = allDates[idx];
       const nextDate = allDates[idx - 1];
-      tradeDates = [startDate, nextDate].sort();
+      tradeDates = [tradeDate, nextDate].sort();
       fetchDates = allDates.slice(Math.max(0, idx - 30), idx + 1);
     } else {
-      const startIdx = allDates.findIndex((d) => d <= startDate);
+      let startIdx = allDates.findIndex((d) => d <= startDate);
       const endIdx = allDates.findIndex((d) => d <= endDate);
       if (startIdx === -1 || endIdx === -1 || endIdx + 1 >= allDates.length) {
         throw new Error("无法获取区间交易日历");
       }
+      // 若 startDate 本身不是交易日，则对齐到其后的第一个交易日
+      if (allDates[startIdx] < startDate && startIdx > 0) {
+        startIdx -= 1;
+      }
+      // 多取 lookbackDays + 10 个历史交易日，保证区间起点就有足够指标/回测数据
+      const bufferDays = Math.max(params.lookbackDays + 10, 60);
+      const bufferIdx = Math.min(allDates.length - 1, startIdx + bufferDays);
       tradeDates = allDates.slice(endIdx, startIdx + 1).reverse();
-      fetchDates = tradeDates;
+      fetchDates = allDates.slice(endIdx, bufferIdx + 1).reverse();
     }
 
     const marketBars = await fetchMarketDailyHistory(fetchDates);

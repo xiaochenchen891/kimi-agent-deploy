@@ -17,6 +17,8 @@
     "test": "vitest run --exclude 'src/e2e/**'",
     "test:e2e": "vitest run src/e2e/ai-e2e.test.ts --testTimeout 15000",
     "integrity:check": "node scripts/data-integrity-check.mjs",
+    "build:alert": "esbuild scripts/daily-signal-alert.ts --platform=node --bundle --format=esm --outfile=scripts/daily-signal-alert.mjs --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\"",
+    "alert:daily": "node scripts/daily-signal-alert.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push"
