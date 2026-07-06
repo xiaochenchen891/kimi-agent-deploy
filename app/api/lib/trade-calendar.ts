@@ -24,9 +24,20 @@ interface CalendarCache {
 
 let calendarCache: CalendarCache | null = null;
 
+function isCacheStale(cache: CalendarCache, now: number): boolean {
+  // 时间 TTL 超过 1 天视为过期
+  if (now - cache.fetchedAt >= ONE_DAY_MS) return true;
+  // 缓存的最晚交易日若早于今天（北京时间），说明数据可能不完整，也刷新
+  const todayBeijing = new Date(now + 8 * 60 * 60 * 1000).toISOString().slice(0, 10).replace(/-/g, "");
+  const latestCached = cache.dates[0];
+  if (!latestCached) return true;
+  // 允许缓存包含到今天为止的交易日；若只到昨天，在收盘前也算正常，不强制刷新
+  return latestCached < todayBeijing;
+}
+
 export async function getTradeCalendar(daysBack = 90): Promise<string[]> {
   const now = Date.now();
-  if (calendarCache && now - calendarCache.fetchedAt < ONE_DAY_MS) {
+  if (calendarCache && !isCacheStale(calendarCache, now)) {
     return calendarCache.dates;
   }
 
@@ -94,6 +105,30 @@ export async function getLatestTradeDateWithData(): Promise<string> {
   }
   // 兜底：返回最近一个交易日
   return await getLastTradeDate();
+}
+
+export async function getNextTradeDate(afterDate: string): Promise<string | null> {
+  const start = afterDate;
+  const endDateObj = new Date(
+    `${afterDate.slice(0, 4)}-${afterDate.slice(4, 6)}-${afterDate.slice(6, 8)}T00:00:00`,
+  );
+  endDateObj.setDate(endDateObj.getDate() + 15);
+  const end = fmtDate(endDateObj);
+  try {
+    const res = await callTushare(
+      "trade_cal",
+      { exchange: "SSE", start_date: start, end_date: end, is_open: "1" },
+      "cal_date,is_open",
+    );
+    const dates = (res.data?.items || [])
+      .map((item: any[]) => String(item[0]))
+      .filter((d: string) => d > afterDate)
+      .sort((a: string, b: string) => a.localeCompare(b));
+    return dates[0] ?? null;
+  } catch (e: any) {
+    console.warn("[trade-calendar] 获取未来交易日失败:", e.message);
+    return null;
+  }
 }
 
 export function clearTradeCalendarCache(): void {

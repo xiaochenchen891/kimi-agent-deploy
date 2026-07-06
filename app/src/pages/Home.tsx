@@ -6,7 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Slider } from "@/components/ui/slider";
 import { Link } from "react-router-dom";
-import { TrendingUp, ArrowUp, ArrowDown, AlertTriangle, BarChart3, LayoutGrid, Wallet, Save, CalendarDays, Activity, Zap, Share2, Radio, LogOut, User, Trash2, Info, ChevronDown, MessageCircle, Star, LineChart } from "lucide-react";
+import { TrendingUp, ArrowUp, ArrowDown, AlertTriangle, BarChart3, LayoutGrid, Wallet, Save, CalendarDays, Activity, Zap, Share2, Radio, LogOut, User, Trash2, Info, ChevronDown, LineChart } from "lucide-react";
 import { trpc } from "@/providers/trpc";
 import { useAuth } from "@/hooks/useAuth";
 import { useDebounce } from "@/hooks/useDebounce";
@@ -69,53 +69,6 @@ function DimBar({ label, value, max }: { label: string; value: number; max: numb
 function RetBadge({ v }: { v: number }) {
   const c = v > 0 ? "text-red-500" : v < 0 ? "text-emerald-500" : "text-gray-500";
   return <span className={`font-bold ${c}`}>{v > 0 ? "+" : ""}{v.toFixed(1)}%</span>;
-}
-
-function WatchlistNewsPanel({ data }: { data?: { posts: Array<{ source: string; title: string; url?: string; time?: string; sentiment?: string; ticker?: string; name?: string }>; total: number } }) {
-  if (!data || data.posts.length === 0) return null;
-  const sentimentBadge = (sentiment?: string) => {
-    const color = sentiment === "bullish" ? "bg-red-50 text-red-600 border-red-200" : sentiment === "bearish" ? "bg-emerald-50 text-emerald-600 border-emerald-200" : "bg-slate-50 text-slate-600 border-slate-200";
-    const label = sentiment === "bullish" ? "利好" : sentiment === "bearish" ? "利空" : "中性";
-    return <Badge className={`text-[10px] shrink-0 font-normal ${color}`}>{label}</Badge>;
-  };
-  return (
-    <Card className="rounded-2xl border-amber-100 shadow-sm bg-gradient-to-br from-amber-50/50 to-white">
-      <CardHeader className="pb-2 pt-4 px-5">
-        <CardTitle className="text-sm flex items-center gap-2">
-          <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
-          <span className="text-amber-800 font-semibold">自选股消息聚合</span>
-          <Badge variant="outline" className="text-xs text-amber-700 border-amber-200 bg-white">近 7 天 · 共 {data.total} 条</Badge>
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="p-5 pt-0">
-        <div className="max-h-64 overflow-y-auto pr-1 space-y-2">
-          {data.posts.slice(0, 10).map((p, i) => {
-            const borderColor = p.sentiment === "bullish" ? "border-l-red-400" : p.sentiment === "bearish" ? "border-l-emerald-400" : "border-l-slate-300";
-            return (
-              <div key={i} className={`flex items-start gap-2 text-xs p-2.5 bg-white rounded-lg border border-slate-100 border-l-4 ${borderColor} shadow-sm`}>
-                {p.url ? (
-                  <a href={p.url} target="_blank" rel="noreferrer" className="flex-1 hover:text-blue-600 hover:underline line-clamp-2 text-slate-700">
-                    <span className="font-medium text-amber-700">[{p.source}]</span> {p.title}
-                    {p.name && <span className="ml-1 text-slate-400">({p.name})</span>}
-                  </a>
-                ) : (
-                  <span className="flex-1 line-clamp-2 text-slate-700">
-                    <span className="font-medium text-amber-700">[{p.source}]</span> {p.title}
-                    {p.name && <span className="ml-1 text-slate-400">({p.name})</span>}
-                  </span>
-                )}
-                {p.time && <span className="text-[10px] text-slate-400 shrink-0 hidden sm:inline">{p.time.slice(0, 10)}</span>}
-                {sentimentBadge(p.sentiment)}
-              </div>
-            );
-          })}
-          {data.posts.length > 10 && (
-            <div className="text-[10px] text-slate-400 pl-1">还有 {data.posts.length - 10} 条自选股消息...</div>
-          )}
-        </div>
-      </CardContent>
-    </Card>
-  );
 }
 
 function inferInvestmentStyle(sector?: string): InvestmentStyle {
@@ -187,20 +140,11 @@ interface MarketSentimentContext {
   marketStress?: unknown;
 }
 
-interface NewsSentimentContext {
-  announcements: unknown[];
-  majorNews: unknown[];
-  hotNews: unknown[];
-  topicNews?: unknown[];
-  forumPosts?: unknown[];
-}
-
 interface DecisionInputContext {
   selectedTicker: string;
   priceHistory: Record<string, number[]>;
   volumeHistory: Record<string, number[]>;
   marketSentiment?: MarketSentimentContext;
-  newsSentiment?: NewsSentimentContext;
   fundamentalData?: { analysis?: { score: number; growthScore: number; qualityScore: number; valueScore: number; evidence: string[] } };
   trendResearchScores?: Record<string, { techScore: number; trend: "up" | "down" | "sideways" }>;
   userPcts: number[];
@@ -242,7 +186,6 @@ interface DecisionInput {
   style: InvestmentStyle;
   trendResearchTechScore?: number;
   marketContext?: MarketSentimentContext & { compositeScore?: number; compositeSignal?: string };
-  newsContext?: NewsSentimentContext;
   fundamentalAnalysis?: { score: number; growthScore: number; qualityScore: number; valueScore: number; evidence: string[] };
   riskContext?: Record<string, unknown>;
   dataAvailability: { sentiment: boolean; fundamental: boolean };
@@ -275,17 +218,6 @@ function buildSingleDecisionInput(
         usStockConcepts: ctx.marketSentiment.usStockConcepts,
         compositeScore: ctx.marketSentiment.compositeScore,
         compositeSignal: ctx.marketSentiment.compositeSignal,
-      }
-    : undefined;
-
-  const isSelected = stock.ticker === ctx.selectedTicker;
-  const newsContext = isSelected && ctx.newsSentiment
-    ? {
-        announcements: ctx.newsSentiment.announcements,
-        majorNews: ctx.newsSentiment.majorNews,
-        hotNews: ctx.newsSentiment.hotNews,
-        topicNews: ctx.newsSentiment.topicNews,
-        forumPosts: ctx.newsSentiment.forumPosts,
       }
     : undefined;
 
@@ -347,8 +279,7 @@ function buildSingleDecisionInput(
     style: inferInvestmentStyle(stock.sector),
     trendResearchTechScore: ctx.trendResearchScores?.[stock.ticker]?.techScore,
     marketContext,
-    newsContext,
-    fundamentalAnalysis: isSelected ? ctx.fundamentalData?.analysis : undefined,
+    fundamentalAnalysis: ctx.fundamentalData?.analysis,
     riskContext,
     dataAvailability: {
       sentiment: !!ctx.marketSentiment,
@@ -604,17 +535,17 @@ export default function Home() {
 
   const { data: dailyHistory, refetch: refetchDailyHistory } = trpc.stock.getDailyHistory.useQuery(
     { tickers: stockData.map((s) => s.ticker), days: 90 }, // 约 2 个月交易日
-    { enabled: stockData.length > 0, refetchInterval: 60 * 1000 }
+    { enabled: stockData.length > 0, refetchInterval: 300 * 1000 }
   );
 
   const { data: marketSentiment, refetch: refetchMarketSentiment } = trpc.stock.getMarketSentiment.useQuery(
     { focusKeywords, holdings: stockData.map((s) => s.ticker) },
-    { enabled: stockData.length > 0, staleTime: 5 * 60 * 1000, refetchInterval: 60 * 1000 }
+    { enabled: stockData.length > 0, staleTime: 5 * 60 * 1000, refetchInterval: 300 * 1000 }
   );
 
   const { data: trendResearchScores } = trpc.stock.getTrendResearchScores.useQuery(
     { tickers: stockData.map((s) => s.ticker) },
-    { enabled: stockData.length > 0, staleTime: 5 * 60 * 1000, refetchInterval: 60 * 1000 }
+    { enabled: stockData.length > 0, staleTime: 5 * 60 * 1000, refetchInterval: 300 * 1000 }
   );
 
   const {
@@ -622,7 +553,7 @@ export default function Home() {
     refetch: refetchRealtimeQuotes,
   } = trpc.stock.getRealtimeQuotes.useQuery(
     { tickers: stockData.map(s => s.ticker) },
-    { enabled: stockData.length > 0, refetchInterval: 30 * 1000 }
+    { enabled: stockData.length > 0, refetchInterval: 300 * 1000 }
   );
 
   // Sync DB stocks: use DB as the source of truth for logged-in users.
@@ -1140,18 +1071,6 @@ export default function Home() {
     });
   }, [stableSelectedStock, selectedTicker, priceHistory]);
 
-  const watchlistTickers = useMemo(() => dbStocks?.map((s) => s.ticker) || [], [dbStocks]);
-
-  const { data: newsSentiment, refetch: refetchNewsSentiment } = trpc.stock.getNewsSentiment.useQuery(
-    { ticker: selectedTicker ?? "", name: stableSelectedStock?.name, watchlist: watchlistTickers },
-    { enabled: !!selectedTicker, staleTime: 5 * 60 * 1000, refetchInterval: 60 * 1000 }
-  );
-
-  const { data: watchlistNews } = trpc.stock.getWatchlistNewsSentiment.useQuery(
-    { tickers: watchlistTickers },
-    { enabled: isAuthenticated && watchlistTickers.length > 0, staleTime: 5 * 60 * 1000, refetchInterval: 60 * 1000 }
-  );
-
   const { data: fundamentalData, refetch: refetchFundamental } = trpc.fundamental.getFundamental.useQuery(
     { ticker: selectedTicker ?? "" },
     { enabled: !!selectedTicker, staleTime: 5 * 60 * 1000, refetchInterval: 5 * 60 * 1000 }
@@ -1163,7 +1082,6 @@ export default function Home() {
       priceHistory,
       volumeHistory,
       marketSentiment,
-      newsSentiment,
       fundamentalData,
       trendResearchScores,
       userPcts,
@@ -1182,7 +1100,6 @@ export default function Home() {
     priceHistory,
     volumeHistory,
     marketSentiment,
-    newsSentiment,
     fundamentalData,
     trendResearchScores,
     userPcts,
@@ -1237,11 +1154,11 @@ export default function Home() {
     setCurrentDate(today);
     setUserItem(userId, "current_date", todayStr);
 
-    // 同步刷新技术面/消息面/基本面数据，保证投资决策基于最新信息
+    // 同步刷新技术面/基本面数据，保证投资决策基于最新信息
     await Promise.allSettled([
       refetchDailyHistory(),
       refetchMarketSentiment(),
-      ...(selectedTicker ? [refetchNewsSentiment(), refetchFundamental()] : []),
+      ...(selectedTicker ? [refetchFundamental()] : []),
     ]);
 
     const result = await refetchRealtimeQuotes();
@@ -1268,7 +1185,7 @@ export default function Home() {
     } else {
       console.log("API无数据");
     }
-  }, [userId, selectedTicker, refetchDailyHistory, refetchMarketSentiment, refetchNewsSentiment, refetchFundamental, refetchRealtimeQuotes]);
+  }, [userId, selectedTicker, refetchDailyHistory, refetchMarketSentiment, refetchFundamental, refetchRealtimeQuotes]);
 
   // Auto-fetch realtime when switching to detail tab
   useEffect(() => {
@@ -1771,9 +1688,6 @@ export default function Home() {
             {/* Market Sentiment Metrics */}
             <MarketSentimentPanel marketSentiment={marketSentiment} realtimeQuotes={realtimeData} />
 
-            {/* 自选股消息聚合 */}
-            <WatchlistNewsPanel data={watchlistNews || undefined} />
-
             {selectedTicker ? (() => {
               const s = displayStocks.find(x => x.ticker === selectedTicker);
               if (!s) return null;
@@ -2201,90 +2115,6 @@ export default function Home() {
                     <p className="text-sm text-blue-600">{s.entryZone}</p>
                     {appetite > 0 && <p className="text-xs text-emerald-600 mt-1">AI风偏+{appetite}：当前价格吸引力较高，可在区间内分批建仓</p>}
                   </div>
-
-                  {/* 消息面（研报 / 股吧 / 论坛）按来源分组展示 */}
-                  {(() => {
-                    const posts = newsSentiment?.forumPosts || [];
-                    if (posts.length === 0) return null;
-                    const sourceOrder = ["东财研报", "机构调研", "龙虎榜", "东财股吧", "新浪股吧", "雪球", "同花顺", "韭研公社", "财联社"];
-                    const grouped = new Map<string, typeof posts>();
-                    for (const s of sourceOrder) grouped.set(s, []);
-                    for (const p of posts) {
-                      if (!grouped.has(p.source)) grouped.set(p.source, []);
-                      grouped.get(p.source)!.push(p);
-                    }
-                    const bullish = posts.filter((p) => p.sentiment === "bullish").length;
-                    const bearish = posts.filter((p) => p.sentiment === "bearish").length;
-                    const neutral = posts.length - bullish - bearish;
-                    const totalBull = posts.reduce((sum, p) => sum + p.bull, 0);
-                    const totalBear = posts.reduce((sum, p) => sum + p.bear, 0);
-                    let overall: "bullish" | "bearish" | "neutral" = "neutral";
-                    if (bullish > bearish) overall = "bullish";
-                    else if (bearish > bullish) overall = "bearish";
-                    const overallLabel = overall === "bullish" ? "利好占优" : overall === "bearish" ? "利空占优" : "中性";
-                    const overallColor = overall === "bullish" ? "bg-red-100 text-red-700 border-red-300" : overall === "bearish" ? "bg-emerald-100 text-emerald-700 border-emerald-300" : "bg-gray-100 text-gray-700 border-gray-300";
-                    const sentimentBadge = (sentiment: string) => {
-                      const color = sentiment === "bullish" ? "bg-red-100 text-red-700 border-red-300" : sentiment === "bearish" ? "bg-emerald-100 text-emerald-700 border-emerald-300" : "bg-gray-100 text-gray-700 border-gray-300";
-                      const label = sentiment === "bullish" ? "利好" : sentiment === "bearish" ? "利空" : "中性";
-                      return <Badge className={`text-[10px] shrink-0 ${color}`}>{label}</Badge>;
-                    };
-                    return (
-                      <div className="p-4 bg-white border border-slate-100 rounded-2xl shadow-sm">
-                        <div className="flex items-center justify-between mb-3">
-                          <div className="font-semibold text-slate-800 text-sm flex items-center gap-1.5"><MessageCircle className="w-4 h-4 text-blue-500"/> 消息面</div>
-                          <Badge variant="outline" className={`text-xs ${overallColor}`}>{overallLabel}</Badge>
-                        </div>
-                        <div className="text-xs text-slate-500 mb-3">
-                          共 {posts.length} 条：{bullish} 利好 / {bearish} 利空 / {neutral} 中性
-                          <span className="ml-2 text-slate-400">（情绪词 +{totalBull}/-{totalBear}）</span>
-                        </div>
-                        <div className="max-h-80 overflow-y-auto pr-1 space-y-2">
-                          {[...grouped.entries()].map(([source, list]) => (
-                            <div key={source} className="bg-slate-50/60 rounded-xl border border-slate-100 p-2.5">
-                              <div className="flex items-center justify-between mb-1.5">
-                                <span className="text-xs font-semibold text-slate-700">{source}</span>
-                                {list.length > 0 && (
-                                  <span className="text-[10px] text-slate-400">
-                                    {list.filter((p) => p.sentiment === "bullish").length}利/{list.filter((p) => p.sentiment === "bearish").length}空/{list.filter((p) => p.sentiment === "neutral").length}中
-                                  </span>
-                                )}
-                              </div>
-                              {list.length === 0 ? (
-                                <div className="text-[10px] text-slate-400">暂无相关话题</div>
-                              ) : (
-                                <div className="space-y-1.5">
-                                  {list.slice(0, 3).map((p, i) => {
-                                    const borderColor = p.sentiment === "bullish" ? "border-l-red-400" : p.sentiment === "bearish" ? "border-l-emerald-400" : "border-l-slate-300";
-                                    return (
-                                      <div key={i} className={`flex items-start gap-2 text-xs p-2 bg-white rounded-lg border border-slate-100 border-l-4 ${borderColor} shadow-sm`}>
-                                        {p.url ? (
-                                          <a href={p.url} target="_blank" rel="noreferrer" className="flex-1 hover:text-blue-600 hover:underline line-clamp-2 text-slate-700">
-                                            {p.title}
-                                          </a>
-                                        ) : (
-                                          <span className="flex-1 line-clamp-2 text-slate-700">{p.title}</span>
-                                        )}
-                                        {p.hot && <span className="text-[10px] text-slate-400 shrink-0 hidden sm:inline">{p.hot}</span>}
-                                        {p.isInWatchlist && (
-                                          <Badge className="text-[10px] shrink-0 bg-amber-50 text-amber-600 border-amber-200 font-normal">
-                                            <Star className="w-3 h-3 mr-0.5 fill-amber-400" />自选
-                                          </Badge>
-                                        )}
-                                        {sentimentBadge(p.sentiment)}
-                                      </div>
-                                    );
-                                  })}
-                                  {list.length > 3 && (
-                                    <div className="text-[10px] text-slate-400 pl-1">还有 {list.length - 3} 条...</div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })()}
 
                   {/* Prediction Signals */}
                   <div className="flex flex-wrap gap-1">

@@ -35,8 +35,8 @@ export interface ScreenerConfig {
   takeProfitPct: number;
   weights: ScoreWeights;
   backtestDays: number;
-  /** 买入方式：close=T日收盘买入（默认），breakout=突破前高时买入，gapUp=仅跳空高开时开盘价买入 */
-  entryMode?: "close" | "breakout" | "gapUp";
+  /** 买入方式：close=T日收盘买入（默认），breakout=突破前高时买入，gapUp=仅跳空高开时开盘价买入，breakoutSetup=用T-1数据预判T日突破预埋单 */
+  entryMode?: "close" | "breakout" | "gapUp" | "breakoutSetup";
   /** 突破买入时参考前几日高点，默认同 lookbackDays */
   entryLookbackDays?: number;
   /** 突破买入触发价相对于前高的倍数，默认 1.001 */
@@ -65,6 +65,16 @@ export interface ScreenerConfig {
   minAmount?: number;
   /** 最大买入参考价跳空百分比（相对于开盘价），超过则剔除 */
   maxEntryGapPct?: number;
+  /** 近 5 日涨停惩罚分数，默认 30 */
+  limitUpPenalty?: number;
+  /** 突破预埋模式下，T-1 收盘价距离前高的最小触发距离（%），默认 0.5 */
+  minSetupGapPct?: number;
+  /** 突破预埋模式下，T-1 收盘价距离前高的最大触发距离（%），默认 5 */
+  maxSetupGapPct?: number;
+  /** 突破预埋模式下，T 日跌破 T-1 低点是否放弃买入，默认 false */
+  stopLossLow?: boolean;
+  /** 突破预埋模式下，T 日成交量相对 T-1 的最小倍数，默认 0 表示不限制 */
+  breakoutVolumeRatio?: number;
 }
 
 export interface SubScores {
@@ -102,6 +112,8 @@ export interface Candidate {
   /** 实际买入价（breakout 模式下可能低于收盘价） */
   entryPrice: number;
   backtest: BacktestStats;
+  /** 是否出现在昨日预埋单列表中 */
+  fromYesterdaySetup?: boolean;
 }
 
 export interface ScreenResult {
@@ -126,6 +138,10 @@ export interface WalkForwardSignal {
   name: string;
   industry: string;
   close: number;
+  open: number;
+  high: number;
+  amount: number;
+  prevClose: number;
   nextOpen: number;
   nextClose: number;
   return10d: number;
@@ -160,4 +176,62 @@ export interface WalkForwardResult {
   byDistanceToHigh: { range: string; stats: SegmentStats }[];
   byReturn10d: { range: string; stats: SegmentStats }[];
   signals: WalkForwardSignal[];
+}
+
+export interface TomorrowSetup {
+  setupDate: string;
+  baseDate: string;
+  ticker: string;
+  name: string;
+  industry: string;
+  baseClose: number;
+  baseOpen: number;
+  triggerPrice: number;
+  triggerGapPct: number;
+  openTriggerGapPct: number;
+  return10d: number;
+  volumeExpansion: number;
+  scores: SubScores;
+  totalScore: number;
+  operability: "条件单可买" | "高开慎追" | "已涨停/放弃";
+}
+
+export interface SetupBacktestSignal {
+  baseDate: string;
+  setupDate: string;
+  ticker: string;
+  name: string;
+  industry: string;
+  baseClose: number;
+  triggerPrice: number;
+  triggerGapPct: number;
+  openTriggerGapPct: number;
+  totalScore: number;
+  scores: SubScores;
+  tOpen: number;
+  tHigh: number;
+  tClose: number;
+  nextOpen: number;
+  nextClose: number;
+  hit: boolean;
+  tReturn: number; // (T日收盘价 - T-1收盘价) / T-1收盘价
+  hitReturn: number; // 若触发，按触发价买入后T日收盘收益
+  nextOpenReturn: number; // 若触发，按触发价买入后T+1开盘卖出收益
+  nextCloseReturn: number; // 若触发，按触发价买入后T+1收盘卖出收益
+}
+
+export interface SetupBacktestResult {
+  params: ScreenerConfig;
+  totalSetups: number;
+  hitCount: number;
+  hitRate: number;
+  avgTReturn: number;
+  avgHitReturn: number;
+  avgNextOpenReturn: number;
+  avgNextCloseReturn: number;
+  nextOpenWinRate: number;
+  nextCloseWinRate: number;
+  byScoreRange: { range: string; count: number; hitCount: number; hitRate: number; avgReturn: number; avgNextOpenReturn: number; avgNextCloseReturn: number; nextOpenWinRate: number; nextCloseWinRate: number }[];
+  byTriggerGap: { range: string; count: number; hitCount: number; hitRate: number; avgReturn: number; avgNextOpenReturn: number; avgNextCloseReturn: number; nextOpenWinRate: number; nextCloseWinRate: number }[];
+  signals: SetupBacktestSignal[];
 }

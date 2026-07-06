@@ -4,7 +4,7 @@
 
 import { z } from "zod";
 import { createRouter, publicQuery } from "../middleware";
-import { screenCandidates, runWalkForward } from "../lib/momentum-pullback/screener";
+import { screenCandidates, runWalkForward, screenTomorrowSetups, runSetupBacktest } from "../lib/momentum-pullback/screener";
 import {
   fetchMarketDailyHistory,
   fetchStockDailyHistory,
@@ -12,8 +12,8 @@ import {
   getLatestTradeDateWithData,
   computeMarketBreadth,
 } from "../lib/momentum-pullback/fetcher";
-import { getTradeCalendar, clearTradeCalendarCache } from "../lib/trade-calendar";
-import type { ScreenerConfig, MarketBar } from "../lib/momentum-pullback/types";
+import { getTradeCalendar, clearTradeCalendarCache, getNextTradeDate } from "../lib/trade-calendar";
+import type { ScreenerConfig, MarketBar, TomorrowSetup, SetupBacktestResult } from "../lib/momentum-pullback/types";
 
 const weightsSchema = z.object({
   trend: z.number().min(0).max(1).default(0.4),
@@ -27,14 +27,14 @@ const baseParamsSchema = {
   topCount: z.number().min(1).max(100).default(10),
   minSlopeAngle: z.number().min(20).max(80).default(40),
   lookbackDays: z.number().min(5).max(120).default(20),
-  minVolumeExpansion: z.number().min(1).max(10).default(1.5),
+  minVolumeExpansion: z.number().min(1).max(10).default(1.2),
   minBodySize: z.number().min(0).max(20).default(2),
-  min10DayReturn: z.number().min(5).max(50).default(30),
+  min10DayReturn: z.number().min(5).max(50).default(20),
   max10DayReturn: z.number().min(30).max(150).default(80),
   minTrendScore: z.number().min(0).max(100).default(60),
-  stopLossPct: z.number().min(-20).max(0).default(-5),
+  stopLossPct: z.number().min(-20).max(0).default(-3),
   takeProfitPct: z.number().min(0).max(50).default(0),
-  entryMode: z.enum(["close", "breakout", "gapUp"]).default("breakout"),
+  entryMode: z.enum(["close", "breakout", "gapUp", "breakoutSetup"]).default("breakout"),
   entryLookbackDays: z.number().min(5).max(120).optional(),
   entryBreakoutMult: z.number().min(1).max(1.05).optional(),
   weights: weightsSchema,
@@ -45,11 +45,16 @@ const baseParamsSchema = {
   excludeLimitUp: z.boolean().default(false),
   exitMode: z.enum(["nextClose", "nextOpen", "sameDay"]).default("nextOpen"),
   minCloseToHighRatio: z.number().min(0.9).max(1).default(0.999),
-  minTotalScore: z.number().min(0).max(100).default(75),
-  minIndustryRankPct: z.number().min(0).max(100).default(40),
-  minMarketAdvancerRatio: z.number().min(0).max(1).default(0.35),
+  minTotalScore: z.number().min(0).max(100).default(65),
+  minIndustryRankPct: z.number().min(0).max(100).default(20),
+  minMarketAdvancerRatio: z.number().min(0).max(1).default(0.25),
   minAmount: z.number().min(0).default(100000000),
-  maxEntryGapPct: z.number().min(0).max(20).default(3),
+  maxEntryGapPct: z.number().min(0).max(20).default(5),
+  limitUpPenalty: z.number().min(0).max(100).default(30),
+  minSetupGapPct: z.number().min(0).max(20).default(0.5),
+  maxSetupGapPct: z.number().min(0).max(20).default(5),
+  stopLossLow: z.boolean().default(true),
+  breakoutVolumeRatio: z.number().min(0).max(10).default(1.0),
 };
 
 const walkForwardInputSchema = z.object({
@@ -154,8 +159,31 @@ export const momentumPullbackRouter = createRouter({
     // 5. 重新评分并回测
     const result = screenCandidates(selectedBars, names, industries, cfg, tradeDateBreadth);
 
+    // 6. 标记哪些候选股出现在昨日预埋单中
+    const prevDate = allDates[idx + 1];
+    if (prevDate) {
+      const prevBarsMap = new Map<string, MarketBar[]>();
+      for (const [ticker, bars] of selectedBars) {
+        const prevIdx = bars.findIndex((b) => b.date === prevDate);
+        if (prevIdx >= 0) {
+          prevBarsMap.set(ticker, bars.slice(0, prevIdx + 1));
+        }
+      }
+      const prevBreadth = computeMarketBreadth(selectedBars, recentDates).get(prevDate);
+      const yesterdaySetups = screenTomorrowSetups(prevBarsMap, names, industries, cfg, prevBreadth);
+      const yesterdayTickers = new Set(yesterdaySetups.map((s) => s.ticker));
+      for (const c of result.candidates) {
+        c.fromYesterdaySetup = yesterdayTickers.has(c.ticker);
+      }
+    }
+
     console.log(
-      `[momentumPullback.screen] date=${tradeDate} screened=${result.totalScreened} candidates=${result.candidates.length} duration=${Date.now() - start}ms`,
+      `[momentumPullback.screen] date=${tradeDate} ` +
+        `entryMode=${cfg.entryMode} minTotalScore=${cfg.minTotalScore} ` +
+        `minIndustryRankPct=${cfg.minIndustryRankPct} minMarketAdvancerRatio=${cfg.minMarketAdvancerRatio} ` +
+        `screened=${result.totalScreened} candidates=${result.candidates.length} ` +
+        `fromYesterday=${result.candidates.filter((c) => c.fromYesterdaySetup).length} ` +
+        `duration=${Date.now() - start}ms`,
     );
     return result;
   }),
@@ -219,9 +247,121 @@ export const momentumPullbackRouter = createRouter({
 
     const result = runWalkForward(marketBars, names, industries, cfg, tradeDates);
 
+    const { overall } = result;
     console.log(
-      `[momentumPullback.walkForward] ${startDate}~${endDate} signals=${result.totalSignals} duration=${Date.now() - start}ms`,
+      `[momentumPullback.walkForward] ${startDate}~${endDate} ` +
+        `entryMode=${cfg.entryMode} exitMode=${cfg.exitMode} ` +
+        `lookback=${cfg.lookbackDays} min10DayReturn=${cfg.min10DayReturn} ` +
+        `minVolumeExpansion=${cfg.minVolumeExpansion} minTotalScore=${cfg.minTotalScore} ` +
+        `minIndustryRankPct=${cfg.minIndustryRankPct} minMarketAdvancerRatio=${cfg.minMarketAdvancerRatio} ` +
+        `signals=${result.totalSignals} ` +
+        `winRateOpen=${overall.winRateOpen.toFixed(1)}% avgOpenReturn=${overall.avgOpenReturn.toFixed(2)}% ` +
+        `winRateClose=${overall.winRateClose.toFixed(1)}% avgCloseReturn=${overall.avgCloseReturn.toFixed(2)}% ` +
+        `maxDrawdownOpen=${overall.maxDrawdownOpen.toFixed(2)}% ` +
+        `duration=${Date.now() - start}ms`,
     );
     return result;
+  }),
+
+  setupBacktest: publicQuery.input(walkForwardInputSchema).query(async ({ input }): Promise<SetupBacktestResult> => {
+    const start = Date.now();
+    const { startDate, endDate, ...params } = input;
+
+    clearTradeCalendarCache();
+    const startObj = new Date(
+      `${startDate.slice(0, 4)}-${startDate.slice(4, 6)}-${startDate.slice(6, 8)}T00:00:00`,
+    );
+    const todayObj = new Date();
+    const diffDays = Math.ceil((todayObj.getTime() - startObj.getTime()) / (24 * 60 * 60 * 1000));
+    const daysBack = Math.max(90, diffDays + 30);
+    const allDates = await getTradeCalendar(daysBack);
+
+    let startIdx = allDates.findIndex((d) => d <= startDate);
+    const endIdx = allDates.findIndex((d) => d <= endDate);
+    if (startIdx === -1 || endIdx === -1 || endIdx + 1 >= allDates.length) {
+      throw new Error("无法获取区间交易日历");
+    }
+    if (allDates[startIdx] < startDate && startIdx > 0) {
+      startIdx -= 1;
+    }
+    const bufferDays = Math.max(params.lookbackDays + 10, 60);
+    const bufferIdx = Math.min(allDates.length - 1, startIdx + bufferDays);
+    const tradeDates = allDates.slice(endIdx, startIdx + 1).reverse();
+    const fetchDates = allDates.slice(endIdx, bufferIdx + 1).reverse();
+
+    const marketBars = await fetchMarketDailyHistory(fetchDates);
+    const { names, industries } = await fetchStockBasicMaps();
+
+    const cfg: ScreenerConfig = {
+      tradeDate: startDate,
+      ...params,
+      weights: input.weights,
+      backtestDays: 240,
+    };
+
+    const result = runSetupBacktest(marketBars, names, industries, cfg, tradeDates);
+
+    console.log(
+      `[momentumPullback.setupBacktest] ${startDate}~${endDate} ` +
+        `setups=${result.totalSetups} hit=${result.hitCount} ` +
+        `hitRate=${result.hitRate.toFixed(1)}% avgTReturn=${result.avgTReturn}% ` +
+        `avgHitReturn=${result.avgHitReturn}% duration=${Date.now() - start}ms`,
+    );
+    return result;
+  }),
+
+  tomorrowSetups: publicQuery.input(inputSchema).query(async ({ input }): Promise<TomorrowSetup[]> => {
+    const start = Date.now();
+    const baseDate = input.tradeDate || (await getLatestTradeDateWithData());
+    const setupDate = await getNextTradeDate(baseDate);
+    if (!setupDate) {
+      throw new Error(`无法获取 ${baseDate} 之后的下一个交易日`);
+    }
+
+    // 多取 lookbackDays + 10 个历史交易日，保证指标计算足够
+    const daysBack = Math.max(input.lookbackDays + 10, 90);
+    const allDates = await getTradeCalendar(daysBack);
+    const idx = allDates.findIndex((d) => d <= baseDate);
+    if (idx === -1) throw new Error("无法获取交易日历");
+    const fetchDates = allDates.slice(idx, idx + input.lookbackDays + 10).filter((d) => d <= baseDate);
+    if (fetchDates.length === 0) throw new Error("无法获取历史交易日");
+
+    const marketBars = await fetchMarketDailyHistory(fetchDates);
+    const { names, industries } = await fetchStockBasicMaps();
+
+    // 计算T日（最新数据日）市场广度
+    const tradeDateBreadth = computeMarketBreadth(marketBars, fetchDates).get(baseDate);
+
+    // 按10日涨幅粗筛，减少计算量
+    const withReturn10d: { ticker: string; return10d: number }[] = [];
+    for (const [ticker, bars] of marketBars) {
+      if (bars.length < 11) continue;
+      const ret = ((bars[bars.length - 1].close - bars[bars.length - 11].close) / bars[bars.length - 11].close) * 100;
+      withReturn10d.push({ ticker, return10d: ret });
+    }
+    withReturn10d.sort((a, b) => b.return10d - a.return10d);
+    const selectedTickers = withReturn10d.slice(0, input.universeSize).map((x) => x.ticker);
+
+    const selectedBars = new Map<string, MarketBar[]>();
+    for (const t of selectedTickers) {
+      const bars = marketBars.get(t);
+      if (bars) selectedBars.set(t, bars);
+    }
+
+    const cfg: ScreenerConfig = {
+      ...input,
+      tradeDate: setupDate,
+      entryMode: "breakoutSetup",
+      weights: input.weights,
+    };
+
+    const setups = screenTomorrowSetups(selectedBars, names, industries, cfg, tradeDateBreadth);
+
+    console.log(
+      `[momentumPullback.tomorrowSetups] base=${baseDate} setup=${setupDate} ` +
+        `minTotalScore=${cfg.minTotalScore} minMarketAdvancerRatio=${cfg.minMarketAdvancerRatio} ` +
+        `setups=${setups.length} duration=${Date.now() - start}ms`,
+    );
+    return setups;
   }),
 });

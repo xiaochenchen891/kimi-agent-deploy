@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { ArrowLeft, LineChart, Search, TrendingUp, Activity, BarChart3, PieChart, Loader2, FlaskConical, Lightbulb, Zap, AlertCircle } from "lucide-react";
+import { ArrowLeft, LineChart, Search, TrendingUp, Activity, BarChart3, PieChart, Loader2, FlaskConical, Lightbulb, Zap, AlertCircle, Bell } from "lucide-react";
 import { trpc } from "@/providers/trpc";
 import { toast } from "sonner";
 
@@ -27,6 +27,10 @@ interface WalkForwardSignal {
   name: string;
   industry: string;
   close: number;
+  open: number;
+  high: number;
+  amount: number;
+  prevClose: number;
   entryPrice: number;
   nextOpen: number;
   nextClose: number;
@@ -55,6 +59,13 @@ const DEFAULT_WEIGHTS = { trend: 0.4, breakout: 0.3, volume: 0.2, sector: 0.1 };
 
 const formatPct = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(2)}%`;
 
+function todayOperability(c: { fromYesterdaySetup?: boolean }, todayMode: "breakout" | "gapUp" | "close"): string {
+  if (c.fromYesterdaySetup) return "预埋命中·优先";
+  if (todayMode === "gapUp") return "跳空买入";
+  if (todayMode === "close") return "收盘买入";
+  return "突破买入";
+}
+
 export default function Backtest() {
   const [wfResult, setWfResult] = useState<WalkForwardResult | null>(null);
 
@@ -63,18 +74,18 @@ export default function Backtest() {
   const [topCount, setTopCount] = useState(10);
   const [lookbackDays, setLookbackDays] = useState(20);
   const [minSlopeAngle, setMinSlopeAngle] = useState(40);
-  const [minVolumeExpansion, setMinVolumeExpansion] = useState(1.5);
+  const [minVolumeExpansion, setMinVolumeExpansion] = useState(1.2);
   const [minBodySize, setMinBodySize] = useState(2);
-  const [min10DayReturn, setMin10DayReturn] = useState(30);
+  const [min10DayReturn, setMin10DayReturn] = useState(20);
   const [max10DayReturn, setMax10DayReturn] = useState(80);
   const [minTrendScore, setMinTrendScore] = useState(60);
-  const [minTotalScore, setMinTotalScore] = useState(75);
-  const [minIndustryRankPct, setMinIndustryRankPct] = useState(40);
-  const [minMarketAdvancerRatio, setMinMarketAdvancerRatio] = useState(0.35);
-  const [stopLossPct, setStopLossPct] = useState(-5);
+  const [minTotalScore, setMinTotalScore] = useState(65);
+  const [minIndustryRankPct, setMinIndustryRankPct] = useState(20);
+  const [minMarketAdvancerRatio, setMinMarketAdvancerRatio] = useState(0.25);
+  const [stopLossPct, setStopLossPct] = useState(-3);
   const [takeProfitPct, setTakeProfitPct] = useState(0);
   const [entryMode, setEntryMode] = useState<"close" | "breakout" | "gapUp">("breakout");
-  const [exitMode, setExitMode] = useState<"nextClose" | "nextOpen" | "sameDay">("nextOpen");
+  const [exitMode, setExitMode] = useState<"nextClose" | "nextOpen" | "sameDay">("nextClose");
   const [todayMode, setTodayMode] = useState<"breakout" | "gapUp" | "close">("breakout");
   const [entryLookbackDays, setEntryLookbackDays] = useState(20);
   const [entryBreakoutMult, setEntryBreakoutMult] = useState(1.001);
@@ -86,7 +97,7 @@ export default function Backtest() {
   const [excludeLimitUp, setExcludeLimitUp] = useState(false);
   const [minCloseToHighRatio, setMinCloseToHighRatio] = useState(0.999);
   const [minAmount, setMinAmount] = useState(100000000);
-  const [maxEntryGapPct, setMaxEntryGapPct] = useState(3);
+  const [maxEntryGapPct, setMaxEntryGapPct] = useState(5);
   const [desktopNotifyEnabled, setDesktopNotifyEnabled] = useState(() => {
     if (typeof window === "undefined") return false;
     return localStorage.getItem("signalDesktopNotify") === "true";
@@ -132,6 +143,8 @@ export default function Backtest() {
     minPrice,
     excludeLimitUp,
     minCloseToHighRatio,
+    stopLossLow: true,
+    breakoutVolumeRatio: 1.0,
   };
 
   const walkForwardInput = {
@@ -176,7 +189,7 @@ export default function Backtest() {
   }, [todayMode]);
 
   useEffect(() => {
-    if (Notification.permission === "granted") {
+    if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
       setDesktopNotifyEnabled(true);
     }
   }, []);
@@ -187,6 +200,8 @@ export default function Backtest() {
       todayResult.candidates.length > 0 &&
       !notifiedRef.current &&
       desktopNotifyEnabled &&
+      typeof window !== "undefined" &&
+      "Notification" in window &&
       Notification.permission === "granted"
     ) {
       notifiedRef.current = true;
@@ -221,20 +236,20 @@ export default function Backtest() {
     setTopCount(10);
     setLookbackDays(20);
     setMinSlopeAngle(40);
-    setMinVolumeExpansion(1.5);
+    setMinVolumeExpansion(1.2);
     setMinBodySize(2);
-    setMin10DayReturn(30);
+    setMin10DayReturn(20);
     setMax10DayReturn(80);
     setMinTrendScore(60);
-    setMinTotalScore(75);
-    setMinIndustryRankPct(40);
-    setMinMarketAdvancerRatio(0.35);
+    setMinTotalScore(65);
+    setMinIndustryRankPct(20);
+    setMinMarketAdvancerRatio(0.25);
     setMinAmount(100000000);
-    setMaxEntryGapPct(3);
-    setStopLossPct(-5);
+    setMaxEntryGapPct(5);
+    setStopLossPct(-3);
     setTakeProfitPct(0);
     setEntryMode("breakout");
-    setExitMode("nextOpen");
+    setExitMode("nextClose");
     setEntryLookbackDays(20);
     setEntryBreakoutMult(1.001);
     setWeights(DEFAULT_WEIGHTS);
@@ -280,9 +295,14 @@ export default function Backtest() {
               <h1 className="text-xl font-bold">突破新高回测系统</h1>
               <Badge variant="outline" className="text-xs">T日触发价买入 → T+1收盘卖出</Badge>
             </div>
-            <Link to="/" className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-medium flex items-center gap-1 transition">
-              <ArrowLeft className="w-4 h-4" /> 返回首页
-            </Link>
+            <div className="flex items-center gap-2">
+              <Link to="/tomorrow" className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-800 rounded-lg text-sm font-medium flex items-center gap-1 transition">
+                <Bell className="w-4 h-4" /> 明日预埋单
+              </Link>
+              <Link to="/" className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-medium flex items-center gap-1 transition">
+                <ArrowLeft className="w-4 h-4" /> 返回首页
+              </Link>
+            </div>
           </div>
         </div>
       </header>
@@ -342,6 +362,10 @@ export default function Backtest() {
                       toast.info("已关闭桌面弹窗提醒");
                       return;
                     }
+                    if (typeof window === "undefined" || !("Notification" in window)) {
+                      toast.error("当前浏览器不支持桌面通知");
+                      return;
+                    }
                     const permission = await Notification.requestPermission();
                     if (permission === "granted") {
                       setDesktopNotifyEnabled(true);
@@ -390,7 +414,6 @@ export default function Backtest() {
                         <TableHead className="w-10">排名</TableHead>
                         <TableHead>股票</TableHead>
                         <TableHead>行业</TableHead>
-                        <TableHead className="text-right">昨收</TableHead>
                         <TableHead className="text-right">买入参考价</TableHead>
                         <TableHead className="text-right">距新高%</TableHead>
                         <TableHead className="text-right">10日涨幅</TableHead>
@@ -398,6 +421,7 @@ export default function Backtest() {
                         <TableHead className="text-right">趋势</TableHead>
                         <TableHead className="text-right">突破</TableHead>
                         <TableHead className="text-right">总分</TableHead>
+                        <TableHead className="text-right">操作建议</TableHead>
                         <TableHead className="text-right">历史胜率</TableHead>
                         <TableHead className="text-right">历史均收益</TableHead>
                       </TableRow>
@@ -407,11 +431,17 @@ export default function Backtest() {
                         <TableRow key={c.ticker}>
                           <TableCell className="font-medium">{i + 1}</TableCell>
                           <TableCell>
-                            <div className="font-medium">{c.name || c.ticker}</div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-medium">{c.name || c.ticker}</span>
+                              {c.fromYesterdaySetup && (
+                                <Badge variant="outline" className="text-amber-600 border-amber-300 bg-amber-50 text-[10px] px-1 py-0">
+                                  预埋
+                                </Badge>
+                              )}
+                            </div>
                             <div className="text-xs text-muted-foreground">{c.ticker}</div>
                           </TableCell>
                           <TableCell className="text-xs">{c.industry || "-"}</TableCell>
-                          <TableCell className="text-right">{c.close.toFixed(2)}</TableCell>
                           <TableCell className="text-right font-bold text-indigo-600">{c.entryPrice.toFixed(2)}</TableCell>
                           <TableCell className={`text-right ${Math.abs(c.distanceToHigh) <= 0.1 ? "text-indigo-600 font-medium" : ""}`}>
                             {formatPct(c.distanceToHigh)}
@@ -423,6 +453,11 @@ export default function Backtest() {
                           <TableCell className="text-right"><ScoreBadge v={c.scores.trend} /></TableCell>
                           <TableCell className="text-right"><ScoreBadge v={c.scores.breakout} /></TableCell>
                           <TableCell className="text-right font-bold">{c.totalScore.toFixed(1)}</TableCell>
+                          <TableCell className="text-right">
+                            <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${c.fromYesterdaySetup ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"}`}>
+                              {todayOperability(c, todayMode)}
+                            </span>
+                          </TableCell>
                           <TableCell className={`text-right font-medium ${c.backtest.winRateOpen >= 55 ? "text-red-500" : ""}`}>
                             {c.backtest.winRateOpen.toFixed(1)}%
                           </TableCell>
@@ -455,6 +490,7 @@ export default function Backtest() {
                   </li>
                   <li>买入后次日（T+1）收盘前卖出，或提前设置 -3% 止损 / 20% 止盈。</li>
                   <li>若当日收盘未触发买入条件，则放弃，不要追高。</li>
+                  <li><strong>带「预埋」标识</strong>的股票是昨日预埋单命中，可优先关注。</li>
                 </ul>
               </div>
             )}
@@ -692,14 +728,14 @@ export default function Backtest() {
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              使用左侧参数在指定日期区间逐日选股，统计 T 日买入、T+1 日卖出的胜率与平均收益。止损按次日开盘价执行（若开盘已破止损线则按开盘止损），止盈按收盘价执行。
+              使用左侧参数在指定日期区间逐日选股，统计 T 日买入、T+1 日收盘卖出的胜率与平均收益。止盈按 T+1 收盘价执行。
               若「结束日期」与「开始日期」相同，则只验证这一天的开盘入选股票及次日表现。会消耗 Tushare 配额，请控制区间长度。
             </p>
 
             {wfResult && (
               <div className="space-y-4 pt-2">
                 <div className="rounded-lg border bg-slate-50/50 p-3">
-                  <div className="text-xs font-medium text-slate-600 mb-2">节奏：T日买入 → T+1日退出（开盘止损 / 收盘止盈）</div>
+                  <div className="text-xs font-medium text-slate-600 mb-2">节奏：T日买入 → T+1日收盘卖出</div>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                     <StatCard icon={<BarChart3 className="w-5 h-5 text-indigo-400" />} label="总信号数" value={`${wfResult.totalSignals}`} />
                     <StatCard icon={<Activity className="w-5 h-5 text-emerald-400" />} label="T+1退出胜率" value={`${wfResult.overall.winRateClose.toFixed(1)}%`} />
@@ -708,8 +744,7 @@ export default function Backtest() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  <BucketTable title="按突破分分布" rows={wfResult.byBreakoutScore.filter((r) => r.stats.count > 0).map((r) => ({ label: r.range, stats: r.stats }))} />
+                <div className="grid grid-cols-1 gap-4">
                   <BucketTable title="按距新高分布" rows={wfResult.byDistanceToHigh.filter((r) => r.stats.count > 0).map((r) => ({ label: r.range, stats: r.stats }))} />
                 </div>
 
@@ -783,12 +818,13 @@ function BucketTable({ title, rows }: { title: string; rows: { label: string; st
 }
 
 function exportSignalsCsv(signals: WalkForwardSignal[]) {
-  const headers = ["交易日", "T+1日", "代码", "名称", "行业", "买入价", "T+1开盘价", "T+1收盘价", "10日涨幅", "距新高%", "量能比", "趋势分", "突破分", "总分", "T+1开盘收益%", "T+1收盘收益%"];
+  const headers = ["交易日", "T+1日", "代码", "名称", "行业", "买入价", "T日开盘价", "T日最高价", "T日成交额", "T日昨收", "T+1开盘价", "T+1收盘价", "10日涨幅", "距新高%", "量能比", "趋势分", "突破分", "总分", "买入跳空%", "涨停开盘", "可操作性", "T+1开盘收益%", "T+1收盘收益%"];
   const rows = signals.map((s) => [
     s.date, s.exitDate, s.ticker, s.name, s.industry,
-    (s.entryPrice ?? s.close).toFixed(2), s.nextOpen.toFixed(2), s.nextClose.toFixed(2),
+    (s.entryPrice ?? s.close).toFixed(2), s.open.toFixed(2), s.high.toFixed(2), s.amount.toFixed(0), s.prevClose.toFixed(2), s.nextOpen.toFixed(2), s.nextClose.toFixed(2),
     s.return10d.toFixed(2), s.distanceToHigh.toFixed(2), s.volumeExpansion.toFixed(2),
     s.scores.trend, s.scores.breakout, s.totalScore.toFixed(1),
+    entryGapPct(s).toFixed(2), isLimitUpOpen(s) ? "是" : "否", operabilityLabel(s).label,
     s.openReturn.toFixed(2), s.closeReturn.toFixed(2),
   ]);
   const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
@@ -802,6 +838,30 @@ function exportSignalsCsv(signals: WalkForwardSignal[]) {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
   toast.success("已导出 CSV");
+}
+
+function isLimitUpOpen(s: WalkForwardSignal): boolean {
+  return s.open >= s.prevClose * 1.098 && s.open >= s.high * 0.999;
+}
+
+function entryGapPct(s: WalkForwardSignal): number {
+  return ((s.entryPrice - s.open) / s.open) * 100;
+}
+
+function formatAmount(yuan: number): string {
+  if (yuan >= 1e8) return `${(yuan / 1e8).toFixed(1)}亿`;
+  if (yuan >= 1e4) return `${(yuan / 1e4).toFixed(0)}万`;
+  return `${yuan.toFixed(0)}`;
+}
+
+function operabilityLabel(s: WalkForwardSignal): { label: string; className: string } {
+  const gap = entryGapPct(s);
+  const limitUp = isLimitUpOpen(s);
+  if (limitUp) return { label: "涨停开盘", className: "text-rose-600 font-medium" };
+  if (gap > 5) return { label: "高开追涨", className: "text-orange-500" };
+  if (s.amount < 5e7) return { label: "流动性差", className: "text-slate-400" };
+  if (gap <= 3) return { label: "条件单可买", className: "text-emerald-600" };
+  return { label: "谨慎追买", className: "text-amber-500" };
 }
 
 function SignalTable({ signals }: { signals: WalkForwardSignal[] }) {
@@ -845,6 +905,10 @@ function SignalTable({ signals }: { signals: WalkForwardSignal[] }) {
               <TableHead className="text-right">趋势</TableHead>
               <TableHead className="text-right">突破</TableHead>
               <TableHead className="text-right">总分</TableHead>
+              <TableHead className="text-right">买入跳空</TableHead>
+              <TableHead className="text-right">涨停开盘</TableHead>
+              <TableHead className="text-right">T日成交额</TableHead>
+              <TableHead className="text-right">可操作性</TableHead>
               <TableHead className="text-right">T+1开盘收益</TableHead>
               <TableHead className="text-right">T+1收盘收益</TableHead>
             </TableRow>
@@ -865,12 +929,19 @@ function SignalTable({ signals }: { signals: WalkForwardSignal[] }) {
                 <TableCell className="text-right"><ScoreBadge v={s.scores.trend} /></TableCell>
                 <TableCell className="text-right"><ScoreBadge v={s.scores.breakout} /></TableCell>
                 <TableCell className="text-right font-medium">{s.totalScore.toFixed(1)}</TableCell>
+                <TableCell className={`text-right ${entryGapPct(s) > 5 ? "text-orange-500" : entryGapPct(s) <= 3 ? "text-emerald-600" : ""}`}>{formatPct(entryGapPct(s))}</TableCell>
+                <TableCell className="text-right">{isLimitUpOpen(s) ? "是" : "否"}</TableCell>
+                <TableCell className="text-right">{formatAmount(s.amount)}</TableCell>
+                {(() => {
+                  const op = operabilityLabel(s);
+                  return <TableCell className={`text-right ${op.className}`}>{op.label}</TableCell>;
+                })()}
                 <TableCell className={`text-right ${s.openReturn > 0 ? "text-red-500" : "text-emerald-500"}`}>{formatPct(s.openReturn)}</TableCell>
                 <TableCell className={`text-right ${s.closeReturn > 0 ? "text-red-500" : "text-emerald-500"}`}>{formatPct(s.closeReturn)}</TableCell>
               </TableRow>
             ))}
             {sorted.length === 0 && (
-              <TableRow><TableCell colSpan={12} className="text-center text-muted-foreground py-4">无信号</TableCell></TableRow>
+              <TableRow><TableCell colSpan={16} className="text-center text-muted-foreground py-4">无信号</TableCell></TableRow>
             )}
           </TableBody>
         </Table>

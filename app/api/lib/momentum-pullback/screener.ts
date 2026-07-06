@@ -15,6 +15,9 @@ import type {
   WalkForwardSignal,
   WalkForwardResult,
   SegmentStats,
+  TomorrowSetup,
+  SetupBacktestSignal,
+  SetupBacktestResult,
 } from "./types";
 
 function avg(arr: number[]): number {
@@ -126,7 +129,7 @@ export function scoreTrend(
     const prev = bars[bars.length - 5 + i - 1].close;
     return toPctChange(b.close, prev) >= 9.8;
   });
-  const limitUpPenalty = limitUp ? 30 : 0;
+  const limitUpPenalty = limitUp ? (cfg.limitUpPenalty ?? 30) : 0;
 
   const score = clamp(returnScore * 0.35 + slopeScore * 0.35 + alignmentScore * 0.3 - limitUpPenalty, 0, 100);
   return { score, ma5, ma10, ma20, return10d, angle };
@@ -316,18 +319,38 @@ export function screenCandidates(
   // 0. 市场情绪过滤
   if (breadth) {
     if (cfg.maxAdvancers !== undefined && breadth.advancers > cfg.maxAdvancers) {
+      console.log(`[screenCandidates] date=${cfg.tradeDate} market_filtered=advancers(${breadth.advancers})>max(${cfg.maxAdvancers})`);
       return { tradeDate: cfg.tradeDate, totalScreened: 0, avgScore: 0, candidates: [] };
     }
     if (cfg.maxLimitUp !== undefined && breadth.limitUp > cfg.maxLimitUp) {
+      console.log(`[screenCandidates] date=${cfg.tradeDate} market_filtered=limitUp(${breadth.limitUp})>max(${cfg.maxLimitUp})`);
       return { tradeDate: cfg.tradeDate, totalScreened: 0, avgScore: 0, candidates: [] };
     }
     if (cfg.minMarketAdvancerRatio !== undefined) {
       const total = breadth.advancers + breadth.decliners + breadth.flat;
-      if (total > 0 && breadth.advancers / total < cfg.minMarketAdvancerRatio) {
+      const ratio = total > 0 ? breadth.advancers / total : 0;
+      if (total > 0 && ratio < cfg.minMarketAdvancerRatio) {
+        console.log(`[screenCandidates] date=${cfg.tradeDate} market_filtered=advancerRatio(${ratio.toFixed(3)})<min(${cfg.minMarketAdvancerRatio})`);
         return { tradeDate: cfg.tradeDate, totalScreened: 0, avgScore: 0, candidates: [] };
       }
     }
   }
+
+  // 调试计数器：记录每一步过滤淘汰多少只股票
+  const debug = {
+    input: tickerBars.size,
+    afterLookback: 0,
+    afterBasicFilters: 0,
+    afterReturn10d: 0,
+    afterTrendScore: 0,
+    afterEntryFilters: 0,
+    afterTotalScore: 0,
+    afterIndustryRank: 0,
+    afterBacktest: 0,
+    afterEntryGap: 0,
+    afterEntryPrice: 0,
+    finalScored: 0,
+  };
 
   // 1. 计算行业 5 日涨幅
   const industryReturns = computeIndustryReturns(tickerBars, industries);
@@ -336,7 +359,9 @@ export function screenCandidates(
   const scored: Candidate[] = [];
   const isGapUp = cfg.entryMode === "gapUp";
   for (const [ticker, bars] of tickerBars) {
+
     if (bars.length < cfg.lookbackDays) continue;
+    debug.afterLookback++;
 
     const last = bars[bars.length - 1];
     const name = names.get(ticker) || "";
@@ -345,6 +370,7 @@ export function screenCandidates(
     if (cfg.minAmount !== undefined && last.amount * 1000 < cfg.minAmount) continue;
     const prevClose = bars[bars.length - 2]?.close;
     if (cfg.excludeLimitUp && isLimitUpBar(last, prevClose)) continue;
+    debug.afterBasicFilters++;
 
     // gapUp 模式用 T-1 日收盘前数据做过滤，避免用 T 日收盘价偷看未来
     const filterBar = isGapUp ? bars[bars.length - 2] : last;
@@ -355,11 +381,14 @@ export function screenCandidates(
     if (filterBars.length < 11) continue;
     const return10d = toPctChange(filterBar.close, filterBars[filterBars.length - 11].close);
     if (return10d < cfg.min10DayReturn || return10d > cfg.max10DayReturn) continue;
+    debug.afterReturn10d++;
 
     const trend = scoreTrend(filterBars, cfg);
     if (trend.score < cfg.minTrendScore) continue;
+    debug.afterTrendScore++;
 
     if (!passesEntryFilters(filterBar, filterBars, trend, cfg)) continue;
+    debug.afterEntryFilters++;
 
     const breakout = scoreBreakout(filterBar, filterBars, cfg);
     const volScore = scoreVolume(filterBars);
@@ -390,19 +419,32 @@ export function screenCandidates(
       (subScores.sector ?? 0) * activeWeights.sector;
 
     if (cfg.minTotalScore !== undefined && totalScore < cfg.minTotalScore) continue;
+    debug.afterTotalScore++;
+
     if (
       cfg.minIndustryRankPct !== undefined &&
       (sectorScore === null || sectorScore < cfg.minIndustryRankPct)
     ) continue;
+    debug.afterIndustryRank++;
 
     const bodySize = ((last.close - last.open) / last.open) * 100;
+
+    // 止损/放量过滤（仅当参数开启时）
+    const prevBar = bars[bars.length - 2];
+    if (cfg.stopLossLow === true && prevBar && last.low <= prevBar.low) continue;
+    if (cfg.breakoutVolumeRatio !== undefined && cfg.breakoutVolumeRatio > 0 && prevBar && last.vol < prevBar.vol * cfg.breakoutVolumeRatio) continue;
+
     const backtest = backtestStock(bars, cfg);
+    debug.afterBacktest++;
 
     const priorLookbackHigh = Math.max(...bars.slice(-entryLookback(cfg) - 1, -1).map((b) => b.high));
     const entryPrice = computeEntryPrice(last, priorLookbackHigh, cfg);
     const entryGapPct = ((entryPrice - last.open) / last.open) * 100;
     if (cfg.maxEntryGapPct !== undefined && entryGapPct > cfg.maxEntryGapPct) continue;
+    debug.afterEntryGap++;
+
     if (entryPrice > last.high) continue; // 突破价当天未触及，不买入
+    debug.afterEntryPrice++;
 
     scored.push({
       ticker,
@@ -427,12 +469,302 @@ export function screenCandidates(
   scored.sort((a, b) => b.totalScore - a.totalScore);
   const candidates = scored.slice(0, cfg.topCount);
   const avgScore = candidates.length ? avg(candidates.map((c) => c.totalScore)) : 0;
+  debug.finalScored = scored.length;
+
+  console.log(
+    `[screenCandidates] date=${cfg.tradeDate} input=${debug.input} ` +
+      `lookback=${debug.afterLookback} basic=${debug.afterBasicFilters} ` +
+      `return10d=${debug.afterReturn10d} trend=${debug.afterTrendScore} ` +
+      `entryFilter=${debug.afterEntryFilters} totalScore=${debug.afterTotalScore} ` +
+      `industryRank=${debug.afterIndustryRank} backtest=${debug.afterBacktest} ` +
+      `entryGap=${debug.afterEntryGap} entryPrice=${debug.afterEntryPrice} ` +
+      `scored=${debug.finalScored} candidates=${candidates.length}`
+  );
 
   return {
     tradeDate: cfg.tradeDate,
     totalScreened: scored.length,
     avgScore: Number(avgScore.toFixed(2)),
     candidates,
+  };
+}
+
+export function screenTomorrowSetups(
+  tickerBars: Map<string, MarketBar[]>,
+  names: Map<string, string>,
+  industries: Map<string, string>,
+  cfg: ScreenerConfig,
+  breadth?: MarketBreadth,
+): TomorrowSetup[] {
+  // 市场情绪过滤（基于T-1日广度）
+  if (breadth) {
+    if (cfg.maxAdvancers !== undefined && breadth.advancers > cfg.maxAdvancers) {
+      return [];
+    }
+    if (cfg.maxLimitUp !== undefined && breadth.limitUp > cfg.maxLimitUp) {
+      return [];
+    }
+    if (cfg.minMarketAdvancerRatio !== undefined) {
+      const total = breadth.advancers + breadth.decliners + breadth.flat;
+      const ratio = total > 0 ? breadth.advancers / total : 0;
+      if (total > 0 && ratio < cfg.minMarketAdvancerRatio) {
+        return [];
+      }
+    }
+  }
+
+  const industryReturns = computeIndustryReturns(tickerBars, industries);
+  const setups: import("./types.ts").TomorrowSetup[] = [];
+
+  for (const [ticker, bars] of tickerBars) {
+    if (bars.length < cfg.lookbackDays) continue;
+
+    const base = bars[bars.length - 1]; // T-1
+    const basePrevClose = bars[bars.length - 2]?.close;
+    const name = names.get(ticker) || "";
+
+    if (cfg.excludeSt && isStStock(name)) continue;
+    if (cfg.minPrice !== undefined && base.close < cfg.minPrice) continue;
+    if (cfg.minAmount !== undefined && base.amount * 1000 < cfg.minAmount) continue;
+    if (cfg.excludeLimitUp && isLimitUpBar(base, basePrevClose)) continue;
+
+    // 用T-1数据做全部过滤，避免偷看T日未来
+    if (bars.length < 11) continue;
+    const return10d = toPctChange(base.close, bars[bars.length - 11].close);
+    if (return10d < cfg.min10DayReturn || return10d > cfg.max10DayReturn) continue;
+
+    const trend = scoreTrend(bars, cfg);
+    if (trend.score < cfg.minTrendScore) continue;
+
+    // 突破预埋：T-1 日收盘不需要创新高，只需在触发价下方一定距离内
+    const breakoutSetupCfg: ScreenerConfig = {
+      ...cfg,
+      minCloseToHighRatio: 0, // 不强制收盘接近前高
+      minBodySize: 0,         // 允许小阳线/十字星
+    };
+    if (!passesEntryFilters(base, bars, trend, breakoutSetupCfg)) continue;
+
+    const breakout = scoreBreakout(base, bars, cfg);
+    const volScore = scoreVolume(bars);
+    const sectorScore = scoreSector(industryReturns, industries.get(ticker) || "");
+
+    const subScores: SubScores = {
+      trend: Math.round(trend.score),
+      breakout: Math.round(breakout.score),
+      volume: Math.round(volScore),
+      sector: sectorScore === null ? null : Math.round(sectorScore),
+    };
+
+    const hasSector = subScores.sector !== null;
+    const activeWeights = hasSector
+      ? cfg.weights
+      : {
+          trend: cfg.weights.trend + cfg.weights.sector * (cfg.weights.trend / (cfg.weights.trend + cfg.weights.breakout + cfg.weights.volume)),
+          breakout: cfg.weights.breakout + cfg.weights.sector * (cfg.weights.breakout / (cfg.weights.trend + cfg.weights.breakout + cfg.weights.volume)),
+          volume: cfg.weights.volume + cfg.weights.sector * (cfg.weights.volume / (cfg.weights.trend + cfg.weights.breakout + cfg.weights.volume)),
+          sector: 0,
+        };
+
+    const totalScore =
+      subScores.trend * activeWeights.trend +
+      subScores.breakout * activeWeights.breakout +
+      subScores.volume * activeWeights.volume +
+      (subScores.sector ?? 0) * activeWeights.sector;
+
+    if (cfg.minTotalScore !== undefined && totalScore < cfg.minTotalScore) continue;
+    if (cfg.minIndustryRankPct !== undefined && (sectorScore === null || sectorScore < cfg.minIndustryRankPct)) continue;
+
+    // 触发价：前lookback日高点（含T-1）× 突破倍数
+    const lookback = entryLookback(cfg);
+    const priorLookbackHigh = Math.max(...bars.slice(Math.max(0, bars.length - lookback), bars.length).map((b) => b.high));
+    const triggerPrice = priorLookbackHigh * breakoutMult(cfg);
+
+    // 相对T-1收盘价的触发距离（预估明日需要涨多少才触发）
+    const triggerGapPct = Number((((triggerPrice - base.close) / base.close) * 100).toFixed(2));
+    const openTriggerGapPct = Number((((triggerPrice - base.open) / base.open) * 100).toFixed(2));
+
+    // 突破预埋：要求 T-1 收盘位于触发价下方一定距离内（已突破或太近的跳过）
+    const minGap = cfg.minSetupGapPct ?? 0.5;
+    const maxGap = cfg.maxSetupGapPct ?? 5;
+    if (triggerGapPct < minGap || triggerGapPct > maxGap) continue;
+
+    let operability: TomorrowSetup["operability"] = "条件单可买";
+    if (isLimitUpBar(base, basePrevClose)) {
+      operability = "已涨停/放弃";
+    } else if (triggerGapPct > 2 || openTriggerGapPct > 2) {
+      operability = "高开慎追";
+    }
+
+    setups.push({
+      setupDate: cfg.tradeDate,
+      baseDate: base.date,
+      ticker,
+      name: names.get(ticker) || ticker,
+      industry: industries.get(ticker) || "-",
+      baseClose: Number(base.close.toFixed(2)),
+      baseOpen: Number(base.open.toFixed(2)),
+      triggerPrice: Number(triggerPrice.toFixed(2)),
+      triggerGapPct,
+      openTriggerGapPct,
+      return10d: Number(trend.return10d.toFixed(2)),
+      volumeExpansion: Number(volumeExpansionRatio(bars).toFixed(2)),
+      scores: subScores,
+      totalScore: Number(totalScore.toFixed(2)),
+      operability,
+    });
+  }
+
+  setups.sort((a, b) => b.totalScore - a.totalScore);
+  return setups.slice(0, cfg.topCount);
+}
+
+// ═══════════════════════════════════════════════════════════
+//   Setup backtest: T-1 选出突破预埋单，统计 T 日是否突破前高
+// ═══════════════════════════════════════════════════════════
+
+function bucketBySetups(
+  signals: SetupBacktestSignal[],
+  getter: (s: SetupBacktestSignal) => number,
+  edges: number[],
+): { range: string; count: number; hitCount: number; hitRate: number; avgReturn: number; avgNextOpenReturn: number; avgNextCloseReturn: number; nextOpenWinRate: number; nextCloseWinRate: number }[] {
+  const result: { range: string; count: number; hitCount: number; hitRate: number; avgReturn: number; avgNextOpenReturn: number; avgNextCloseReturn: number; nextOpenWinRate: number; nextCloseWinRate: number }[] = [];
+  for (let i = 0; i < edges.length - 1; i++) {
+    const lo = edges[i];
+    const hi = edges[i + 1];
+    const subset = signals.filter((s) => {
+      const v = getter(s);
+      return v >= lo && v < hi;
+    });
+    const hitCount = subset.filter((s) => s.hit).length;
+    const avgReturn = subset.length ? subset.reduce((sum, s) => sum + s.tReturn, 0) / subset.length : 0;
+    const hitSubset = subset.filter((s) => s.hit);
+    const avgNextOpenReturn = hitSubset.length ? hitSubset.reduce((sum, s) => sum + s.nextOpenReturn, 0) / hitSubset.length : 0;
+    const avgNextCloseReturn = hitSubset.length ? hitSubset.reduce((sum, s) => sum + s.nextCloseReturn, 0) / hitSubset.length : 0;
+    const nextOpenWinRate = hitSubset.length ? (hitSubset.filter((s) => s.nextOpenReturn > 0).length / hitSubset.length) * 100 : 0;
+    const nextCloseWinRate = hitSubset.length ? (hitSubset.filter((s) => s.nextCloseReturn > 0).length / hitSubset.length) * 100 : 0;
+    result.push({
+      range: `[${lo},${hi})`,
+      count: subset.length,
+      hitCount,
+      hitRate: subset.length ? (hitCount / subset.length) * 100 : 0,
+      avgReturn: Number(avgReturn.toFixed(2)),
+      avgNextOpenReturn: Number(avgNextOpenReturn.toFixed(2)),
+      avgNextCloseReturn: Number(avgNextCloseReturn.toFixed(2)),
+      nextOpenWinRate: Number(nextOpenWinRate.toFixed(1)),
+      nextCloseWinRate: Number(nextCloseWinRate.toFixed(1)),
+    });
+  }
+  return result;
+}
+
+export function runSetupBacktest(
+  allBars: Map<string, MarketBar[]>,
+  names: Map<string, string>,
+  industries: Map<string, string>,
+  cfg: ScreenerConfig,
+  tradeDates: string[],
+): SetupBacktestResult {
+  const breadthMap = computeMarketBreadth(allBars, tradeDates);
+
+  const dateIndexMap = new Map<string, Map<string, number>>();
+  for (const [ticker, bars] of allBars) {
+    const map = new Map<string, number>();
+    for (let i = 0; i < bars.length; i++) {
+      map.set(bars[i].date, i);
+    }
+    dateIndexMap.set(ticker, map);
+  }
+
+  const signals: SetupBacktestSignal[] = [];
+
+  for (let i = 1; i < tradeDates.length - 1; i++) {
+    const baseDate = tradeDates[i - 1];
+    const setupDate = tradeDates[i];
+    const exitDate = tradeDates[i + 1];
+    cfg.tradeDate = setupDate;
+
+    const tickerBars = new Map<string, MarketBar[]>();
+    for (const [ticker, bars] of allBars) {
+      const idxMap = dateIndexMap.get(ticker);
+      if (!idxMap) continue;
+      const idx = idxMap.get(baseDate);
+      if (idx === undefined) continue;
+      tickerBars.set(ticker, bars.slice(0, idx + 1));
+    }
+
+    const breadth = breadthMap.get(baseDate);
+    const setups = screenTomorrowSetups(tickerBars, names, industries, cfg, breadth);
+
+    for (const s of setups) {
+      const tickerBarsAll = allBars.get(s.ticker);
+      const idxMap = dateIndexMap.get(s.ticker);
+      if (!tickerBarsAll || !idxMap) continue;
+      const baseIdx = idxMap.get(baseDate);
+      const setupIdx = idxMap.get(setupDate);
+      const exitIdx = idxMap.get(exitDate);
+      if (baseIdx === undefined || setupIdx === undefined || exitIdx === undefined) continue;
+      const baseBar = tickerBarsAll[baseIdx];
+      const tBar = tickerBarsAll[setupIdx];
+      const nextBar = tickerBarsAll[exitIdx];
+
+      const priceHit = tBar.high >= s.triggerPrice;
+      const stopLossHit = cfg.stopLossLow === true && tBar.low <= baseBar.low;
+      const volumeOk = cfg.breakoutVolumeRatio === undefined || cfg.breakoutVolumeRatio <= 0 || tBar.vol >= baseBar.vol * cfg.breakoutVolumeRatio;
+      const hit = priceHit && !stopLossHit && volumeOk;
+      const tReturn = toPctChange(tBar.close, s.baseClose);
+      const hitReturn = hit ? toPctChange(tBar.close, s.triggerPrice) : 0;
+      const nextOpenReturn = hit ? toPctChange(nextBar.open, s.triggerPrice) : 0;
+      const nextCloseReturn = hit ? toPctChange(nextBar.close, s.triggerPrice) : 0;
+
+      signals.push({
+        baseDate,
+        setupDate,
+        ticker: s.ticker,
+        name: s.name,
+        industry: s.industry,
+        baseClose: s.baseClose,
+        triggerPrice: s.triggerPrice,
+        triggerGapPct: s.triggerGapPct,
+        openTriggerGapPct: s.openTriggerGapPct,
+        totalScore: s.totalScore,
+        scores: s.scores,
+        tOpen: tBar.open,
+        tHigh: tBar.high,
+        tClose: tBar.close,
+        nextOpen: nextBar.open,
+        nextClose: nextBar.close,
+        hit,
+        tReturn,
+        hitReturn,
+        nextOpenReturn,
+        nextCloseReturn,
+      });
+    }
+  }
+
+  const hitCount = signals.filter((s) => s.hit).length;
+  const avgTReturn = signals.length ? signals.reduce((sum, s) => sum + s.tReturn, 0) / signals.length : 0;
+  const hitSignals = signals.filter((s) => s.hit);
+  const avgHitReturn = hitSignals.length ? hitSignals.reduce((sum, s) => sum + s.hitReturn, 0) / hitSignals.length : 0;
+  const avgNextOpenReturn = hitSignals.length ? hitSignals.reduce((sum, s) => sum + s.nextOpenReturn, 0) / hitSignals.length : 0;
+  const avgNextCloseReturn = hitSignals.length ? hitSignals.reduce((sum, s) => sum + s.nextCloseReturn, 0) / hitSignals.length : 0;
+  const nextOpenWinRate = hitSignals.length ? (hitSignals.filter((s) => s.nextOpenReturn > 0).length / hitSignals.length) * 100 : 0;
+  const nextCloseWinRate = hitSignals.length ? (hitSignals.filter((s) => s.nextCloseReturn > 0).length / hitSignals.length) * 100 : 0;
+
+  return {
+    params: cfg,
+    totalSetups: signals.length,
+    hitCount,
+    hitRate: signals.length ? (hitCount / signals.length) * 100 : 0,
+    avgTReturn: Number(avgTReturn.toFixed(2)),
+    avgHitReturn: Number(avgHitReturn.toFixed(2)),
+    avgNextOpenReturn: Number(avgNextOpenReturn.toFixed(2)),
+    avgNextCloseReturn: Number(avgNextCloseReturn.toFixed(2)),
+    nextOpenWinRate: Number(nextOpenWinRate.toFixed(1)),
+    nextCloseWinRate: Number(nextCloseWinRate.toFixed(1)),
+    byScoreRange: bucketBySetups(signals, (s) => s.totalScore, [0, 60, 70, 75, 80, 85, 90, 100]),
+    byTriggerGap: bucketBySetups(signals, (s) => s.triggerGapPct, [0, 0.5, 1, 1.5, 2, 3, 5, 10, 100]),
+    signals,
   };
 }
 
@@ -536,6 +868,8 @@ export function runWalkForward(
   const signals: WalkForwardSignal[] = [];
   const sameDayExit = cfg.exitMode === "sameDay";
   const dateLoopEnd = sameDayExit ? tradeDates.length : tradeDates.length - 1;
+  let skippedByEntryPrice = 0;
+  let datesWithSignals = 0;
 
   for (let di = 0; di < dateLoopEnd; di++) {
     const date = tradeDates[di];
@@ -569,7 +903,10 @@ export function runWalkForward(
         ...tickerBarsAll.slice(Math.max(0, idx - entryLookback(cfg)), idx).map((b) => b.high),
       );
       const entryPrice = computeEntryPrice(tBar, priorLookbackHigh, cfg);
-      if (entryPrice > tBar.high) continue; // 突破价当天未触及，不买入
+      if (entryPrice > tBar.high) {
+        skippedByEntryPrice++;
+        continue; // 突破价当天未触及，不买入
+      }
 
       let openReturn: number;
       let closeReturn: number;
@@ -597,6 +934,10 @@ export function runWalkForward(
         name: c.name,
         industry: c.industry,
         close: c.close,
+        open: tBar.open,
+        high: tBar.high,
+        amount: tBar.amount * 1000,
+        prevClose: tickerBarsAll[idx - 1]?.close ?? tBar.open,
         nextOpen,
         nextClose,
         return10d: c.return10d,
@@ -612,6 +953,13 @@ export function runWalkForward(
       });
     }
   }
+
+  datesWithSignals = new Set(signals.map((s) => s.date)).size;
+  console.log(
+    `[runWalkForward] dates=${tradeDates.length} screenedDates=${dateLoopEnd} ` +
+      `signals=${signals.length} datesWithSignals=${datesWithSignals} ` +
+      `skippedByEntryPrice=${skippedByEntryPrice}`
+  );
 
   return {
     params: cfg,
