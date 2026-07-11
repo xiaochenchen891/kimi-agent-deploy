@@ -5,8 +5,6 @@ import { analyzeTechnical } from "../lib/analyzers/technical";
 import { analyzeSentiment } from "../lib/analyzers/sentiment";
 import { type FundamentalAnalysis } from "../lib/analyzers/fundamental";
 import { makeDecision, type DecisionOutput } from "../lib/analyzers/decision-engine";
-import { runBacktest } from "../lib/analyzers/backtest";
-import { getHistoricalSentimentScores } from "../lib/analyzers/market-sentiment-history";
 import { getDb } from "../queries/connection";
 import { signalPredictions } from "@db/schema";
 import { eq, and, sql } from "drizzle-orm";
@@ -482,90 +480,6 @@ export const aiRouter = createRouter({
         `[ai.analyzeStockDecisions] done success=${Object.keys(results).length} errors=${Object.keys(errors).length} duration=${Date.now() - start}ms`
       );
       return { results, errors };
-    }),
-
-  backtestStrategy: publicQuery
-    .input(
-      z.object({
-        ticker: z.string(),
-        prices: z.array(z.number()).min(60),
-        volumes: z.array(z.number()).min(60),
-        days: z.number().min(10).max(120).default(60),
-        corePositionPct: z.number().min(0).max(100).default(50),
-        maxPositionPct: z.number().min(0).max(100).default(90),
-        minPositionPct: z.number().min(0).max(100).default(20),
-        txCostPct: z.number().min(0).max(5).default(0.15),
-        stopLossPct: z.number().min(0).max(20).default(2),
-        takeProfitPct: z.number().min(0).max(50).default(3),
-        maxTacticalPct: z.number().min(0).max(100).default(30),
-        tacticalStepPct: z.number().min(0).max(100).default(10),
-        dates: z.array(z.string()).optional(),
-        focusKeywords: z.array(z.string()).optional(),
-      })
-    )
-    .query(async ({ input }) => {
-      let sentimentScores: (number | null)[] | undefined;
-      if (input.dates && input.dates.length > 0) {
-        try {
-          sentimentScores = await getHistoricalSentimentScores(input.dates, input.ticker, input.focusKeywords);
-        } catch (e: any) {
-          console.warn("[backtest] 历史情绪分获取失败， fallback 到技术面:", e.message);
-        }
-      }
-      return runBacktest({
-        ticker: input.ticker,
-        prices: input.prices,
-        volumes: input.volumes,
-        days: input.days,
-        corePositionPct: input.corePositionPct,
-        maxPositionPct: input.maxPositionPct,
-        minPositionPct: input.minPositionPct,
-        txCostPct: input.txCostPct,
-        stopLossPct: input.stopLossPct,
-        takeProfitPct: input.takeProfitPct,
-        maxTacticalPct: input.maxTacticalPct,
-        tacticalStepPct: input.tacticalStepPct,
-        sentimentScores,
-      });
-    }),
-
-  backtestPortfolio: publicQuery
-    .input(
-      z.object({
-        items: z.array(
-          z.object({
-            ticker: z.string(),
-            prices: z.array(z.number()).min(60),
-            volumes: z.array(z.number()).min(60),
-            days: z.number().min(10).max(120).default(60),
-            corePositionPct: z.number().min(0).max(100).default(50),
-            maxPositionPct: z.number().min(0).max(100).default(90),
-            minPositionPct: z.number().min(0).max(100).default(20),
-            txCostPct: z.number().min(0).max(5).default(0.15),
-            stopLossPct: z.number().min(0).max(20).default(2),
-            takeProfitPct: z.number().min(0).max(50).default(3),
-            maxTacticalPct: z.number().min(0).max(100).default(30),
-            tacticalStepPct: z.number().min(0).max(100).default(10),
-            dates: z.array(z.string()).optional(),
-          })
-        ),
-        focusKeywords: z.array(z.string()).optional(),
-      })
-    )
-    .query(async ({ input }) => {
-      return Promise.all(
-        input.items.map(async (item) => {
-          let sentimentScores: (number | null)[] | undefined;
-          if (item.dates && item.dates.length > 0) {
-            try {
-              sentimentScores = await getHistoricalSentimentScores(item.dates, item.ticker, input.focusKeywords);
-            } catch (e: any) {
-              console.warn(`[backtestPortfolio] ${item.ticker} 历史情绪分获取失败:`, e.message);
-            }
-          }
-          return runBacktest({ ...item, sentimentScores });
-        })
-      );
     }),
 
   generateStockInterpretation: publicQuery

@@ -165,35 +165,3 @@ export interface DecisionOutput {
   weights: DecisionWeights;
 }
 
-export interface BacktestResult {
-  ticker: string;
-  days: number;
-  totalReturnPct: number;
-  annualizedReturnPct: number;
-  maxDrawdownPct: number;
-  winRatePct: number;
-  tradeCount: number;
-  equityCurve: { day: number; equity: number }[];
-  // 做T回测对比指标
-  corePositionPct: number;
-  buyAndHoldReturnPct: number;
-  coreReturnPct: number;
-  excessReturnPct: number;
-  txCostPct: number;
-  trades: {
-    day: number;
-    action: ActionType;
-    actionLabel: string;
-    price: number;
-    next1dReturnPct: number;
-    signalReturnPct: number;
-    positionPctBefore: number;
-    positionPctAfter: number;
-    txCostPct: number;
-  }[];
-}
-
-export interface AccuracySummary {
-  overall: { total: number; correct: number; accuracy: number; pending: number };
-  byTicker: { ticker: string; total: number; correct: number; pending: number; accuracy: number }[];
-}

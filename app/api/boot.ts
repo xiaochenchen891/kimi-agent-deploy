@@ -11,34 +11,30 @@ import {
 } from "./kimi/auth";
 import { createWechatCallbackHandler, createWechatAuthUrlHandler } from "./wechat-auth";
 import { Paths } from "@contracts/constants";
+import { getClientIp } from "./lib/client-ip";
 
 const app = new Hono<{ Bindings: HttpBindings }>();
 
-function getProcedureType(router: any, path: string): "query" | "mutation" | "subscription" | null {
+function getProcedureType(router: unknown, path: string): "query" | "mutation" | "subscription" | null {
   const parts = path.split(".");
   let current = router;
   for (const part of parts) {
-    if (!current) return null;
-    if (current._def?.record?.[part]) {
-      current = current._def.record[part];
-    } else if (current[part]) {
-      current = current[part];
+    if (!current || typeof current !== "object") return null;
+    const record = (current as { _def?: { record?: Record<string, unknown> } })._def?.record;
+    if (record?.[part]) {
+      current = record[part];
+    } else if ((current as Record<string, unknown>)[part]) {
+      current = (current as Record<string, unknown>)[part];
     } else {
       return null;
     }
   }
-  return current?._def?.type ?? null;
+  return (current as { _def?: { type?: "query" | "mutation" | "subscription" } })._def?.type ?? null;
 }
 
 // 简单滑动窗口限流：每个 IP 对 AI 批量决策最多 1 次 / 30 秒，防止旧客户端或异常刷新造成请求风暴
 const aiRateLimitWindowMs = 30 * 1000;
 const aiRateLimitMap = new Map<string, number>();
-
-function getClientIp(c: any): string {
-  const forwarded = c.req.header("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0].trim();
-  return c.env?.incoming?.socket?.remoteAddress ?? "unknown";
-}
 
 function checkAiRateLimit(ip: string): boolean {
   const now = Date.now();
@@ -67,14 +63,14 @@ app.use("/api/trpc/*", async (c) => {
       const cloned = req.clone();
       const text = await cloned.text();
       bodyPreview = text.length > 800 ? `${text.slice(0, 800)}...(len=${text.length})` : text;
-    } catch (e) {
+    } catch {
       bodyPreview = "<failed-to-read-body>";
     }
   }
 
   // AI 批量决策限流
   if (path === "ai.analyzeStockDecisions") {
-    const ip = getClientIp(c);
+    const ip = getClientIp(c.req.raw, c.env?.incoming?.socket?.remoteAddress);
     if (!checkAiRateLimit(ip)) {
       console.log(`[trpc] rate limited ai.analyzeStockDecisions ip=${ip}`);
       return c.json(
@@ -146,36 +142,6 @@ app.post("/api/log-error", async (c) => {
   }
   return c.json({ ok: true });
 });
-app.post("/api/jobs/optimize-breakout-setup", async (c) => {
-  const token = c.req.header("x-job-token");
-  if (token !== process.env.JOB_TOKEN) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-  try {
-    const { runOptimizeBreakoutSetupJob } = await import("./jobs/optimize-breakout-setup");
-    await runOptimizeBreakoutSetupJob();
-    return c.json({ ok: true });
-  } catch (e: any) {
-    console.error("[job] 手动触发优化任务失败:", e);
-    return c.json({ error: e.message }, 500);
-  }
-});
-
-app.post("/api/jobs/reconcile-strategy-outcomes", async (c) => {
-  const token = c.req.header("x-job-token");
-  if (token !== process.env.JOB_TOKEN) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-  try {
-    const { runReconcileStrategyOutcomesJob } = await import("./jobs/reconcile-strategy-outcomes");
-    await runReconcileStrategyOutcomesJob();
-    return c.json({ ok: true });
-  } catch (e: any) {
-    console.error("[job] 手动触发核对任务失败:", e);
-    return c.json({ error: e.message }, 500);
-  }
-});
-
 app.all("/api/*", (c) => c.json({ error: "Not Found" }, 404));
 
 export default app;
@@ -190,7 +156,4 @@ if (env.isProduction) {
     console.log(`Server running on http://localhost:${port}/`);
   });
 
-  // 启动收盘后参数优化定时任务
-  const { startScheduler } = await import("./lib/scheduler");
-  startScheduler();
 }

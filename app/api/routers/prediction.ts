@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createRouter, publicQuery, adminQuery } from "../middleware";
 import { getDb } from "../queries/connection";
-import { signalPredictions, backtestResults, calibrationHistory } from "@db/schema";
+import { signalPredictions } from "@db/schema";
 import { eq, desc } from "drizzle-orm";
 
 export const predictionRouter = createRouter({
@@ -27,36 +27,6 @@ export const predictionRouter = createRouter({
         .where(eq(signalPredictions.ticker, input.ticker))
         .orderBy(desc(signalPredictions.predictDate));
       return predictions;
-    }),
-
-  // Get backtest results
-  getBacktestResults: publicQuery
-    .input(z.object({ ticker: z.string().optional() }))
-    .query(async ({ input }) => {
-      const db = getDb();
-      if (input.ticker) {
-        return await db
-          .select()
-          .from(backtestResults)
-          .where(eq(backtestResults.ticker, input.ticker))
-          .orderBy(desc(backtestResults.generatedAt));
-      }
-      return await db.select().from(backtestResults).orderBy(desc(backtestResults.generatedAt));
-    }),
-
-  // Get calibration history
-  getCalibrationHistory: publicQuery
-    .input(z.object({ ticker: z.string().optional() }))
-    .query(async ({ input }) => {
-      const db = getDb();
-      if (input.ticker) {
-        return await db
-          .select()
-          .from(calibrationHistory)
-          .where(eq(calibrationHistory.ticker, input.ticker))
-          .orderBy(desc(calibrationHistory.createdAt));
-      }
-      return await db.select().from(calibrationHistory).orderBy(desc(calibrationHistory.createdAt));
     }),
 
   // Record daily prediction (for cron job or manual entry)

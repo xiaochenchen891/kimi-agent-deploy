@@ -10,10 +10,7 @@ interface PriceData {
 }
 
 interface PriceChartProps {
-  ticker: string;
   name: string;
-  ma10: number;
-  ma5: number;
   close: number;
   support: number;
   resistance: number;
@@ -40,7 +37,7 @@ const C_SUPPORT = "#16a34a";
 const C_RESIST = "#dc2626";
 const C_STOP = "#f97316";
 
-export default function PriceChart({ ticker: _ticker, name, ma10: _ma10, ma5: _ma5, close, support, resistance, stopLoss, addLow, addHigh, hasAddZone, realtimePrice, realtimeChangePct, history }: PriceChartProps) {
+export default function PriceChart({ name, close, support, resistance, stopLoss, addLow, addHigh, hasAddZone, realtimePrice, realtimeChangePct, history }: PriceChartProps) {
   const displayPrice = realtimePrice || close;
   const isUp = (realtimeChangePct || 0) > 0;
   const isDown = (realtimeChangePct || 0) < 0;

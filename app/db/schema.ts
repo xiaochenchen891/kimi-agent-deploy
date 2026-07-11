@@ -10,7 +10,6 @@ import {
   boolean,
   bigint,
   int,
-  tinyint,
   mysqlEnum,
 } from "drizzle-orm/mysql-core";
 
@@ -99,54 +98,6 @@ export const signalPredictions = mysqlTable("signal_predictions", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
-// Backtest results - historical backtest performance
-export const backtestResults = mysqlTable("backtest_results", {
-  id: serial("id").primaryKey(),
-  ticker: varchar("ticker", { length: 20 }).notNull(),
-  name: varchar("name", { length: 50 }),
-  modelVersion: varchar("model_version", { length: 10 }).default("1.0"),
-  // Backtest period
-  startDate: date("start_date").notNull(),
-  endDate: date("end_date").notNull(),
-  totalSamples: bigint("total_samples", { mode: "number", unsigned: true }),
-  // Accuracy metrics
-  overallAccuracy: decimal("overall_accuracy", { precision: 5, scale: 1 }),
-  bullishAccuracy: decimal("bullish_accuracy", { precision: 5, scale: 1 }),
-  bearishAccuracy: decimal("bearish_accuracy", { precision: 5, scale: 1 }),
-  // Threshold used
-  optimalThreshold: decimal("optimal_threshold", { precision: 5, scale: 1 }),
-  // Weights config (JSON)
-  weightsConfig: text("weights_config"),
-  // Factor performance (JSON)
-  factorPerformance: text("factor_performance"),
-  generatedAt: timestamp("generated_at").notNull().defaultNow(),
-});
-
-// User positions - saved portfolio allocations
-export const userPositions = mysqlTable("user_positions", {
-  id: serial("id").primaryKey(),
-  // Use a user identifier (can be device ID or session ID)
-  userKey: varchar("user_key", { length: 100 }).notNull(),
-  ticker: varchar("ticker", { length: 20 }).notNull(),
-  name: varchar("name", { length: 50 }).notNull(),
-  percentage: int("percentage").notNull().default(25),
-  updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
-
-// Calibration history - weight adjustment log
-export const calibrationHistory = mysqlTable("calibration_history", {
-  id: serial("id").primaryKey(),
-  ticker: varchar("ticker", { length: 20 }).notNull(),
-  calibrateDate: date("calibrate_date").notNull(),
-  action: varchar("action", { length: 50 }).notNull(), // 初始校准/权重调整/阈值调整
-  prevAccuracy: decimal("prev_accuracy", { precision: 5, scale: 1 }),
-  newAccuracy: decimal("new_accuracy", { precision: 5, scale: 1 }),
-  totalSamples: bigint("total_samples", { mode: "number", unsigned: true }),
-  reason: text("reason"),
-  weightsSnapshot: text("weights_snapshot"), // JSON
-  createdAt: timestamp("created_at").notNull().defaultNow(),
-});
-
 export const users = mysqlTable("users", {
   id: serial("id").primaryKey(),
   unionId: varchar("unionId", { length: 255 }),
@@ -187,73 +138,6 @@ export const shareLinks = mysqlTable("share_links", {
   expiresAt: timestamp("expires_at").notNull(),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
-
-// ─── Momentum Pullback Evolution System ─────────────────────────
-
-// Daily generated signals from momentum-pullback strategies
-export const strategySignals = mysqlTable("strategy_signals", {
-  id: serial("id").primaryKey(),
-  strategyName: varchar("strategy_name", { length: 50 }).notNull(),
-  ticker: varchar("ticker", { length: 20 }).notNull(),
-  name: varchar("name", { length: 50 }).notNull(),
-  industry: varchar("industry", { length: 50 }),
-  signalDate: date("signal_date").notNull(),
-  tradeDate: date("trade_date").notNull(),
-  entryPrice: decimal("entry_price", { precision: 12, scale: 4 }),
-  triggerGapPct: decimal("trigger_gap_pct", { precision: 8, scale: 2 }),
-  totalScore: decimal("total_score", { precision: 6, scale: 2 }),
-  subScores: text("sub_scores"), // JSON
-  paramsSnapshot: text("params_snapshot"), // JSON
-  operability: varchar("operability", { length: 20 }),
-  createdAt: timestamp("created_at").notNull().defaultNow(),
-});
-
-// Parameter optimization history for momentum-pullback strategies
-export const paramOptimizationHistory = mysqlTable("param_optimization_history", {
-  id: serial("id").primaryKey(),
-  strategyName: varchar("strategy_name", { length: 50 }).notNull(),
-  optimizedDate: date("optimized_date").notNull(),
-  params: text("params").notNull(), // JSON
-  metrics: text("metrics").notNull(), // JSON
-  backtestStartDate: date("backtest_start_date").notNull(),
-  backtestEndDate: date("backtest_end_date").notNull(),
-  createdAt: timestamp("created_at").notNull().defaultNow(),
-});
-
-// Actual outcome tracking for generated signals (prediction vs reality)
-export const strategyOutcomes = mysqlTable("strategy_outcomes", {
-  id: serial("id").primaryKey(),
-  strategyName: varchar("strategy_name", { length: 50 }).notNull(),
-  signalId: bigint("signal_id", { mode: "number", unsigned: true }),
-  ticker: varchar("ticker", { length: 20 }).notNull(),
-  name: varchar("name", { length: 50 }).notNull(),
-  signalDate: date("signal_date").notNull(),
-  tradeDate: date("trade_date").notNull(),
-  entryPrice: decimal("entry_price", { precision: 12, scale: 4 }),
-  triggerPrice: decimal("trigger_price", { precision: 12, scale: 4 }),
-  predictedNextOpenReturn: decimal("predicted_next_open_return", { precision: 8, scale: 4 }),
-  predictedNextCloseReturn: decimal("predicted_next_close_return", { precision: 8, scale: 4 }),
-  actualNextOpen: decimal("actual_next_open", { precision: 12, scale: 4 }),
-  actualNextClose: decimal("actual_next_close", { precision: 12, scale: 4 }),
-  actualNextOpenReturn: decimal("actual_next_open_return", { precision: 8, scale: 4 }),
-  actualNextCloseReturn: decimal("actual_next_close_return", { precision: 8, scale: 4 }),
-  actualHit: tinyint("actual_hit"), // 1=触发并持有, 0=未触发, -1=止损放弃
-  paramsSnapshot: text("params_snapshot"), // JSON
-  createdAt: timestamp("created_at").notNull().defaultNow(),
-  updatedAt: timestamp("updated_at")
-    .defaultNow()
-    .notNull()
-    .$onUpdate(() => new Date()),
-});
-
-export type ParamOptimizationHistory = typeof paramOptimizationHistory.$inferSelect;
-export type InsertParamOptimizationHistory = typeof paramOptimizationHistory.$inferInsert;
-
-export type StrategySignal = typeof strategySignals.$inferSelect;
-export type InsertStrategySignal = typeof strategySignals.$inferInsert;
-
-export type StrategyOutcome = typeof strategyOutcomes.$inferSelect;
-export type InsertStrategyOutcome = typeof strategyOutcomes.$inferInsert;
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;

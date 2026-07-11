@@ -2,19 +2,13 @@ import { z } from "zod";
 import { nanoid } from "nanoid";
 import { eq } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-import { createRouter, publicQuery } from "../middleware";
+import { createRouter, publicQuery, authedQuery } from "../middleware";
 import { getDb } from "../queries/connection";
 import { shareLinks } from "@db/schema";
+import { getClientIp } from "../lib/client-ip";
 
 const SHARE_LINK_TTL_DAYS = 30;
 const TOKEN_LENGTH = 10;
-
-function getClientIp(req: Request): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0].trim();
-  // Fallback; real client IP usually provided by reverse proxy
-  return "unknown";
-}
 
 // Simple in-memory sliding-window rate limiter for creating share links.
 // In a multi-process deployment this should be replaced with Redis.
@@ -54,7 +48,7 @@ async function createUniqueToken(): Promise<string> {
 }
 
 export const shareRouter = createRouter({
-  createShareLink: publicQuery
+  createShareLink: authedQuery
     .input(
       z.object({
         data: z.string().min(1).max(5 * 1024 * 1024), // max 5 MB compressed payload

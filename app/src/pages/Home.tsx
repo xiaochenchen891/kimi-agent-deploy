@@ -6,7 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Slider } from "@/components/ui/slider";
 import { Link } from "react-router-dom";
-import { TrendingUp, ArrowUp, ArrowDown, AlertTriangle, BarChart3, LayoutGrid, Wallet, Save, CalendarDays, Activity, Zap, Share2, Radio, LogOut, User, Trash2, Info, ChevronDown, LineChart } from "lucide-react";
+import { TrendingUp, ArrowUp, ArrowDown, AlertTriangle, BarChart3, LayoutGrid, Wallet, Save, CalendarDays, Activity, Zap, Share2, Radio, LogOut, User, Trash2, Info, ChevronDown } from "lucide-react";
 import { trpc } from "@/providers/trpc";
 import { useAuth } from "@/hooks/useAuth";
 import { useDebounce } from "@/hooks/useDebounce";
@@ -126,18 +126,18 @@ function getStockActionHint(decision?: DecisionOutput | null): ActionHint {
 }
 
 interface MarketSentimentContext {
-  topGainers: unknown[];
-  topLosers: unknown[];
-  focusSectors: unknown[];
+  topGainers: Array<{ code: string; name: string; pctChg: number; upNums: number }>;
+  topLosers: Array<{ code: string; name: string; pctChg: number; upNums: number }>;
+  focusSectors?: Array<{ code: string; name: string; pctChg: number; rank: number; upNums: number }>;
   stockIndustry?: string;
-  stockSectorContext?: unknown;
-  sectorDistribution?: unknown;
-  limitUpStats?: unknown;
-  ultraLimitUpList?: unknown;
-  usStockConcepts?: unknown[];
+  stockSectorContext?: { name: string; pctChg: number; rankByPct: number; position: string };
+  sectorDistribution: Array<{ name: string; upNums: number }>;
+  limitUpStats: { total: number; first: number; second: number; third: number; fourth: number; fifth: number; ultra: number };
+  ultraLimitUpList?: Array<{ code: string; name: string; boards: number; concepts: string[] }>;
+  usStockConcepts?: Array<{ symbol: string; label: string; name: string; price: number; change: number; changePct: number; time: string }>;
   compositeScore?: number;
   compositeSignal?: string;
-  marketStress?: unknown;
+  marketStress?: { level: "normal" | "elevated" | "extreme"; reasons: string[]; individualLimitMove: boolean };
 }
 
 interface DecisionInputContext {
@@ -185,12 +185,23 @@ interface DecisionInput {
   userPositionPct: number;
   style: InvestmentStyle;
   trendResearchTechScore?: number;
-  marketContext?: MarketSentimentContext & { compositeScore?: number; compositeSignal?: string };
+  marketContext?: MarketSentimentContext;
   fundamentalAnalysis?: { score: number; growthScore: number; qualityScore: number; valueScore: number; evidence: string[] };
-  riskContext?: Record<string, unknown>;
+  riskContext?: {
+    riskScore: number;
+    warnings: Array<{ level: "critical" | "warning" | "caution"; type: string; msg: string }>;
+    totalPositionPct: number;
+    maxTotalPositionPct?: number;
+    stopLossPrice?: number;
+    dim?: { bias: number; rsi: number; up: number; vol: number; bb: number; macd: number; macdHist: number; kdj: number; obv: number; adx: number };
+    signals?: string[];
+    riskFactors?: string[];
+    predScore?: number;
+    entryZone?: string;
+  };
   dataAvailability: { sentiment: boolean; fundamental: boolean };
   dataQuality: ReturnType<typeof checkDataQuality>;
-  marketStress?: unknown;
+  marketStress?: { level: "normal" | "elevated" | "extreme"; reasons: string[]; individualLimitMove: boolean };
 }
 
 function buildSingleDecisionInput(
@@ -1115,7 +1126,7 @@ export default function Home() {
     isFetching: stockDecisionsLoading,
     error: stockDecisionsError,
   } = trpc.ai.analyzeStockDecisions.useQuery(
-    (debouncedDecisionsInput ?? []) as unknown as Parameters<typeof trpc.ai.analyzeStockDecisions.useQuery>[0],
+    debouncedDecisionsInput ?? [],
     {
       enabled: !!debouncedDecisionsInput && debouncedDecisionsInput.length > 0,
       retry: 2,
@@ -1147,49 +1158,59 @@ export default function Home() {
     }
   }, [interpretationRequested, selectedStockDecision, generateInterpretation]);
 
+  const fetchingRealtimeRef = useRef(false);
+
   const fetchRealtime = useCallback(async () => {
-    // Sync date to today before fetching
-    const today = getRealToday();
-    const todayStr = formatDate(today);
-    setCurrentDate(today);
-    setUserItem(userId, "current_date", todayStr);
+    if (fetchingRealtimeRef.current) return;
+    fetchingRealtimeRef.current = true;
+    try {
+      // Sync date to today before fetching (only when changed)
+      const today = getRealToday();
+      const todayStr = formatDate(today);
+      if (formatDate(currentDate) !== todayStr) {
+        setCurrentDate(today);
+        setUserItem(userId, "current_date", todayStr);
+      }
 
-    // 同步刷新技术面/基本面数据，保证投资决策基于最新信息
-    await Promise.allSettled([
-      refetchDailyHistory(),
-      refetchMarketSentiment(),
-      ...(selectedTicker ? [refetchFundamental()] : []),
-    ]);
+      // 同步刷新技术面/基本面数据，保证投资决策基于最新信息
+      await Promise.allSettled([
+        refetchDailyHistory(),
+        refetchMarketSentiment(),
+        ...(selectedTicker ? [refetchFundamental()] : []),
+      ]);
 
-    const result = await refetchRealtimeQuotes();
-    const newData = result.data;
-    if (!newData) {
-      console.log("实时数据失败或暂无数据");
-      return;
+      const result = await refetchRealtimeQuotes();
+      const newData = result.data;
+      if (!newData) {
+        console.log("实时数据失败或暂无数据");
+        return;
+      }
+
+      const now = new Date();
+      const timeStr = `${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`;
+
+      const rtData: Record<string, { price: number; change: number; changePct: number; open: number; high: number; low: number; prevClose: number; volume: number; time: string }> = {};
+      for (const [ticker, item] of Object.entries(newData)) {
+        rtData[ticker] = { ...item, time: timeStr };
+      }
+      if (Object.keys(rtData).length > 0) {
+        setRealtimeData(prev => ({ ...prev, ...rtData }));
+        setRtLastUpdate(timeStr);
+        console.log("实时数据成功:", Object.keys(rtData));
+
+        // 注意：priceHistory / volumeHistory 已由 getDailyHistory 用真实日线初始化，
+        // 实时行情仅用于展示盘中快照，不再覆盖历史序列，避免破坏指标一致性。
+      } else {
+        console.log("API无数据");
+      }
+    } finally {
+      fetchingRealtimeRef.current = false;
     }
-
-    const now = new Date();
-    const timeStr = `${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`;
-
-    const rtData: Record<string, { price: number; change: number; changePct: number; open: number; high: number; low: number; prevClose: number; volume: number; time: string }> = {};
-    for (const [ticker, item] of Object.entries(newData)) {
-      rtData[ticker] = { ...item, time: timeStr };
-    }
-    if (Object.keys(rtData).length > 0) {
-      setRealtimeData(prev => ({ ...prev, ...rtData }));
-      setRtLastUpdate(timeStr);
-      console.log("实时数据成功:", Object.keys(rtData));
-
-      // 注意：priceHistory / volumeHistory 已由 getDailyHistory 用真实日线初始化，
-      // 实时行情仅用于展示盘中快照，不再覆盖历史序列，避免破坏指标一致性。
-    } else {
-      console.log("API无数据");
-    }
-  }, [userId, selectedTicker, refetchDailyHistory, refetchMarketSentiment, refetchFundamental, refetchRealtimeQuotes]);
+  }, [userId, currentDate, selectedTicker, refetchDailyHistory, refetchMarketSentiment, refetchFundamental, refetchRealtimeQuotes]);
 
   // Auto-fetch realtime when switching to detail tab
   useEffect(() => {
-    if (activeTab === "detail" && Object.keys(realtimeData).length === 0) {
+    if (activeTab === "detail" && Object.keys(realtimeData).length === 0 && !fetchingRealtimeRef.current) {
       fetchRealtime();
     }
   }, [activeTab, fetchRealtime, realtimeData]);
@@ -1211,9 +1232,6 @@ export default function Home() {
               <h1 className="text-xl font-bold">仓位管理系统</h1>
               <Link to="/citic-futures" className="ml-2 px-3 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded text-xs font-bold flex items-center gap-1 transition">
                 <BarChart3 className="w-3 h-3" /> 大盘研判
-              </Link>
-              <Link to="/backtest" className="ml-2 px-3 py-1 bg-indigo-500 hover:bg-indigo-600 text-white rounded text-xs font-bold flex items-center gap-1 transition">
-                <LineChart className="w-3 h-3" /> 回测系统
               </Link>
             </div>
             <div className="flex items-center gap-3">
@@ -2189,10 +2207,7 @@ export default function Home() {
                     return (
                       <PriceChart
                         key={s.ticker}
-                        ticker={s.ticker}
                         name={s.name}
-                        ma10={s.ma10}
-                        ma5={s.ma5}
                         close={s.close}
                         support={fallbackSupport}
                         resistance={s.resistance ?? s.ma5 * (1 + fallbackMults.resistanceDist)}

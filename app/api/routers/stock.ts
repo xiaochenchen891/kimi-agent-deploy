@@ -13,6 +13,7 @@ import { getDataSourceConfig } from "../lib/config/data-source-config";
 import { callTushare } from "../lib/tushare";
 import { getRecentTradeDates, getLastTradeDate, getTradeCalendar, getLatestTradeDateWithData } from "../lib/trade-calendar";
 import { getLimitUpDownCounts } from "../lib/market-data-cache";
+import { LRUCache } from "../lib/lru-cache";
 import { fetchDailyBarsStrict, fetchMarketContextStrict, fetchFundamentalData } from "../lib/trend-research/fetcher";
 import { computeTechTrendScore, computeCompositeScore, trendFromScore, suggestionFromScore } from "../lib/trend-research/compute";
 
@@ -43,8 +44,8 @@ interface TushareRealtime {
 // 工具函数
 // ============================================================
 
-// 简单服务端缓存：按交易日 + ticker 缓存市场情绪，避免同一时间段重复调用 Tushare
-const marketSentimentCache = new Map<string, { data: any; expiresAt: number }>();
+// 服务端缓存：按交易日 + ticker 缓存市场情绪，避免同一时间段重复调用 Tushare
+const marketSentimentCache = new LRUCache<string, any>(1000);
 const marketConfig = getMarketConfig();
 const dataSourceConfig = getDataSourceConfig();
 const MARKET_SENTIMENT_TTL = marketConfig.marketSentimentTTL;
@@ -97,14 +98,14 @@ interface LimitUpStats {
   ultra: number;
 }
 
-// 服务端内部缓存：按交易日避免重复调用
-const sectorRankingCache = new Map<string, Promise<SectorRankingResult>>();
-const industryRankingCache = new Map<string, Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }>>();
-const limitUpStatsCache = new Map<string, Promise<LimitUpStats>>();
+// 服务端内部缓存：按交易日避免重复调用（带 LRU 容量上限，防止 OOM）
+const sectorRankingCache = new LRUCache<string, Promise<SectorRankingResult>>(500);
+const industryRankingCache = new LRUCache<string, Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }>>(500);
+const limitUpStatsCache = new LRUCache<string, Promise<LimitUpStats>>(500);
 
 let thsSectorNamesCache: Map<string, string> | null = null;
 let stockBasicMapCache: Map<string, { name: string; industry: string }> | null = null;
-const thsMemberCache = new Map<string, Promise<string[]>>();
+const thsMemberCache = new LRUCache<string, Promise<string[]>>(2000);
 
 // 🆕 获取全部同花顺概念板块名称（长期缓存）
 export async function getThsSectorNames(): Promise<Map<string, string>> {
@@ -168,7 +169,7 @@ async function getThsSectorsForStockImpl(tsCode: string): Promise<string[]> {
 }
 
 // 🆕 获取某个同花顺概念板块的成分股代码
-const thsSectorMembersCache = new Map<string, Promise<string[]>>();
+const thsSectorMembersCache = new LRUCache<string, Promise<string[]>>(2000);
 async function getThsMembersForSector(sectorCode: string): Promise<string[]> {
   if (!thsSectorMembersCache.has(sectorCode)) {
     thsSectorMembersCache.set(sectorCode, getThsMembersForSectorImpl(sectorCode));
@@ -379,7 +380,7 @@ async function getIndustryRankingImpl(tradeDate: string): Promise<{ topGainers: 
 // 实时板块排名（Eastmoney）
 // ============================================================
 
-const realtimeSectorRankingCache = new Map<string, { data: { topGainers: SectorInfo[]; topLosers: SectorInfo[] }; expiresAt: number }>();
+const realtimeSectorRankingCache = new LRUCache<string, { data: { topGainers: SectorInfo[]; topLosers: SectorInfo[] } }>(50);
 const REALTIME_SECTOR_TTL_MS = 30 * 1000;
 
 interface EastmoneySectorResponse {
@@ -444,18 +445,18 @@ async function fetchRealtimeSectorRanking(fs: string): Promise<{ topGainers: Sec
 
 async function getRealtimeSectorRanking(type: string, fs: string): Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }> {
   const cached = realtimeSectorRankingCache.get(type);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached) {
     return cached.data;
   }
   const data = await fetchRealtimeSectorRanking(fs);
-  realtimeSectorRankingCache.set(type, { data, expiresAt: Date.now() + REALTIME_SECTOR_TTL_MS });
+  realtimeSectorRankingCache.set(type, { data }, REALTIME_SECTOR_TTL_MS);
   return data;
 }
 
 async function getRealtimeIndustryRankingFromSina(): Promise<{ topGainers: SectorInfo[]; topLosers: SectorInfo[] }> {
   const cacheKey = "sina-industry";
   const cached = realtimeSectorRankingCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached) {
     return cached.data;
   }
 
@@ -500,7 +501,7 @@ async function getRealtimeIndustryRankingFromSina(): Promise<{ topGainers: Secto
       topGainers: byPct.slice(0, 10),
       topLosers: byPct.slice(-10).reverse(),
     };
-    realtimeSectorRankingCache.set(cacheKey, { data: result, expiresAt: Date.now() + REALTIME_SECTOR_TTL_MS });
+    realtimeSectorRankingCache.set(cacheKey, { data: result }, REALTIME_SECTOR_TTL_MS);
     return result;
   } catch (e: any) {
     console.warn("[sina realtime industry] 失败:", e.message);
@@ -735,7 +736,7 @@ async function getUltraLimitUpList(tradeDate: string): Promise<Array<{ code: str
   }
 
   const ultraCodes = [...counts.entries()]
-    .filter(([_, count]) => count >= 3)
+    .filter(([, count]) => count >= 3)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 20)
     .map(([code]) => code);
@@ -753,7 +754,7 @@ async function getUltraLimitUpList(tradeDate: string): Promise<Array<{ code: str
         .filter((n) => !STYLE_RE.test(n))
         .slice(0, 5);
       result.push({ code, name, boards, concepts });
-    } catch (e: any) {
+    } catch {
       result.push({ code, name, boards, concepts: [] });
     }
   }
@@ -764,7 +765,7 @@ async function getUltraLimitUpList(tradeDate: string): Promise<Array<{ code: str
 const MAINLINE_SECTOR_RE = dataSourceConfig.regex.mainlineSector;
 
 // 🆕 统计涨停/跌停个股所属概念的频次排名
-const limitConceptStatsCache = new Map<string, Promise<Array<{ name: string; count: number }>>>();
+const limitConceptStatsCache = new LRUCache<string, Promise<Array<{ name: string; count: number }>>>(500);
 
 function getLimitConceptStatsCacheKey(tradeDate: string, limitType: "U" | "D", topN: number) {
   return `${tradeDate}:${limitType}:${topN}`;
@@ -823,7 +824,7 @@ async function getLimitConceptStatsImpl(
 }
 
 // 🆕 统计涨停/跌停个股所属行业（基于 stock_basic）的频次排名
-const limitIndustryStatsCache = new Map<string, Promise<Array<{ name: string; count: number }>>>();
+const limitIndustryStatsCache = new LRUCache<string, Promise<Array<{ name: string; count: number }>>>(500);
 
 function getLimitIndustryStatsCacheKey(tradeDate: string, limitType: "U" | "D", topN: number) {
   return `${tradeDate}:${limitType}:${topN}`;
@@ -1311,7 +1312,7 @@ async function fetchTushareRealtime(tsCode: string): Promise<TushareRealtime | n
     const j = await callTushare("quotation", { ts_code: tsCode },
       "ts_code,trade_date,open,high,low,close,vol,amount,pre_close,change,pct_chg");
     if (j.data!.items[0]) {
-      const [_, __, open, high, low, close, vol, ___, preClose, ____, pctChg] = j.data!.items[0];
+      const [, , open, high, low, close, vol, , preClose, , pctChg] = j.data!.items[0];
       const price = Number(close);
       if (price > 0) return { price, open: Number(open), high: Number(high), low: Number(low),
         prevClose: Number(preClose), change: Number(Number(pctChg).toFixed(2)),
@@ -1322,7 +1323,7 @@ async function fetchTushareRealtime(tsCode: string): Promise<TushareRealtime | n
     const j = await callTushare("daily", { ts_code: tsCode, start_date: today, end_date: today },
       "trade_date,open,high,low,close,vol,amount,pre_close,change,pct_chg");
     if (j.data!.items[0]) {
-      const [_, open, high, low, close, vol, __, preClose, ___, pctChg] = j.data!.items[0];
+      const [, open, high, low, close, vol, , preClose, , pctChg] = j.data!.items[0];
       const price = Number(close);
       if (price > 0) return { price, open: Number(open), high: Number(high), low: Number(low),
         prevClose: Number(preClose), change: Number(Number(pctChg).toFixed(2)),
@@ -1359,7 +1360,13 @@ async function fetchEastmoneyFutureMainContracts(): Promise<Record<string, strin
   return map;
 }
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$|^\d{8}$/;
+
 export async function fetchEastmoneyCITICHoldings(tradeDate: string): Promise<FuturesData | null> {
+  if (!DATE_RE.test(tradeDate)) {
+    console.error(`[CITIC futures] 非法日期格式: ${tradeDate}`);
+    return null;
+  }
   const contracts = await fetchEastmoneyFutureMainContracts();
   const em = dataSourceConfig.eastmoney;
   const { contracts: needed, brokerNames, requiredContracts } = dataSourceConfig.futures;
@@ -1482,8 +1489,8 @@ export const stockRouter = createRouter({
       // 交易时段切换时必须重新请求，避免开盘前缓存的收盘数据在盘中继续返回
       const cacheKey = getMarketSentimentCacheKey(lastTradeDate, input.ticker) + `:${keywordKey}:${holdingsKey}:${marketOpen ? "rt" : "eod"}`;
       const cached = marketSentimentCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        return cached.data;
+      if (cached) {
+        return cached;
       }
 
       let limitUpCount = 0, limitDownCount = 0, upCount = 0, downCount = 0;
@@ -1732,7 +1739,7 @@ export const stockRouter = createRouter({
         marketOpen,
         updatedAt: new Date().toISOString(),
       };
-      marketSentimentCache.set(cacheKey, { data: result, expiresAt: Date.now() + MARKET_SENTIMENT_TTL });
+      marketSentimentCache.set(cacheKey, result, MARKET_SENTIMENT_TTL);
       return result;
     }),
 
