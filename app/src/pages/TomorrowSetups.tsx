@@ -4,8 +4,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { ArrowLeft, Calendar, Loader2, RefreshCw, Bell, AlertCircle } from "lucide-react";
+import { ArrowLeft, Calendar, Loader2, RefreshCw, Bell, AlertCircle, Shield, TrendingUp, Activity } from "lucide-react";
 import { trpc } from "@/providers/trpc";
 import { toast } from "sonner";
 
@@ -26,6 +28,8 @@ interface TomorrowSetup {
   totalScore: number;
   operability: "条件单可买" | "高开慎追" | "已涨停/放弃";
 }
+
+
 
 const DEFAULT_PARAMS = {
   backtestDays: 240,
@@ -87,6 +91,7 @@ export default function TomorrowSetups() {
   const [baseDate, setBaseDate] = useState<string>("");
   const [setupDate, setSetupDate] = useState<string>("");
   const [selectedDate, setSelectedDate] = useState<string>("");
+  const [showCautious, setShowCautious] = useState<boolean>(false);
 
   const queryParams = {
     ...DEFAULT_PARAMS,
@@ -101,6 +106,18 @@ export default function TomorrowSetups() {
     enabled: false,
     retry: false,
     staleTime: 5 * 60 * 1000,
+  });
+
+  const { data: optimized } = trpc.momentumPullback.getOptimizedParams.useQuery(undefined, {
+    enabled: true,
+    retry: false,
+    staleTime: 60 * 60 * 1000,
+  });
+
+  const { data: feedback } = trpc.momentumPullback.strategyFeedback.useQuery(undefined, {
+    enabled: true,
+    retry: false,
+    staleTime: 60 * 60 * 1000,
   });
 
   useEffect(() => {
@@ -138,9 +155,10 @@ export default function TomorrowSetups() {
     }, 0);
   };
 
-  const buyableCount = setups.filter((s) => s.operability === "条件单可买").length;
-  const cautiousCount = setups.filter((s) => s.operability === "高开慎追").length;
-  const skipCount = setups.filter((s) => s.operability === "已涨停/放弃").length;
+  const buyableSetups = setups.filter((s) => s.operability === "条件单可买");
+  const cautiousSetups = setups.filter((s) => s.operability === "高开慎追");
+  const skipSetups = setups.filter((s) => s.operability === "已涨停/放弃");
+  const displayedSetups = showCautious ? setups : buyableSetups;
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6">
@@ -216,22 +234,112 @@ export default function TomorrowSetups() {
           </Card>
           <Card>
             <CardContent className="p-5">
-              <div className="text-sm text-slate-500">可条件单买入 / 慎追 / 放弃</div>
+              <div className="text-sm text-slate-500">可条件单买入 / 慎追（默认隐藏） / 放弃</div>
               <div className="mt-1 flex items-center gap-2 text-2xl font-bold text-green-700">
-                {buyableCount}
-                <span className="text-base font-normal text-slate-500">/ {cautiousCount} / {skipCount}</span>
+                {buyableSetups.length}
+                <span className="text-base font-normal text-slate-500">/ {cautiousSetups.length} / {skipSetups.length}</span>
               </div>
             </CardContent>
           </Card>
         </div>
 
-        {/* 使用说明 */}
+        {/* 当前优化参数 */}
+        {optimized && (
+          <Card className="border-blue-200 bg-blue-50">
+            <CardContent className="p-4">
+              <div className="flex flex-col gap-2 text-sm text-blue-900 md:flex-row md:items-center md:justify-between">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span className="font-semibold">当前优化参数</span>
+                  <span>minScore: {typeof optimized.params.minTotalScore === "number" ? optimized.params.minTotalScore : "—"}</span>
+                  <span>minGap: {typeof optimized.params.minSetupGapPct === "number" ? `${optimized.params.minSetupGapPct}%` : "—"}</span>
+                  <span>maxGap: {typeof optimized.params.maxSetupGapPct === "number" ? `${optimized.params.maxSetupGapPct}%` : "—"}</span>
+                  <span>volRatio: {typeof optimized.params.breakoutVolumeRatio === "number" ? optimized.params.breakoutVolumeRatio : "—"}</span>
+                  <span>topCount: {typeof optimized.params.topCount === "number" ? optimized.params.topCount : "—"}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-blue-800">
+                  <span>胜率: {optimized.metrics.nextCloseWinRate.toFixed(1)}%</span>
+                  <span>平均收益: {optimized.metrics.avgNextCloseReturn.toFixed(2)}%</span>
+                  <span>夏普: {optimized.metrics.sharpeRatio.toFixed(2)}</span>
+                  <span className="text-xs text-blue-700">
+                    {formatDate(optimized.backtestStartDate)} ~ {formatDate(optimized.backtestEndDate)}
+                  </span>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* 自我进化反馈 */}
+        {feedback && (
+          <Card className="border-emerald-200 bg-emerald-50">
+            <CardContent className="p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900">
+                <TrendingUp className="h-4 w-4" />
+                近7天自我进化反馈
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-4 text-sm md:grid-cols-4">
+                <div>
+                  <div className="text-emerald-700">实际信号/命中</div>
+                  <div className="font-semibold text-emerald-900">
+                    {feedback.actualSignals} / {feedback.actualHits}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-emerald-700">实际胜率</div>
+                  <div className="font-semibold text-emerald-900">
+                    {feedback.actualWinRateClose.toFixed(1)}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-emerald-700">胜率偏差</div>
+                  <div className={`font-semibold ${feedback.winRateBias >= 0 ? "text-emerald-900" : "text-red-700"}`}>
+                    {feedback.winRateBias >= 0 ? "+" : ""}{feedback.winRateBias.toFixed(1)}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-emerald-700">收益偏差</div>
+                  <div className={`font-semibold ${feedback.returnBias >= 0 ? "text-emerald-900" : "text-red-700"}`}>
+                    {feedback.returnBias >= 0 ? "+" : ""}{feedback.returnBias.toFixed(2)}%
+                  </div>
+                </div>
+              </div>
+              <div className="mt-3 space-y-1">
+                {feedback.suggestions.map((s, i) => (
+                  <div key={i} className="flex items-start gap-2 text-sm text-emerald-900">
+                    <Activity className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{s}</span>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* 风控提示 + 显示开关 */}
         <Card className="border-amber-200 bg-amber-50">
-          <CardContent className="flex items-start gap-3 p-4">
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
-            <div className="text-sm text-amber-900">
-              <strong>操作提示：</strong>今晚收盘后看这张表，在券商 APP 里对「条件单可买」的股票设置条件单：当股价达到「买入触发价」时自动买入。
-              次日开盘即卖出。不会自动交易，下单仍需您手动确认。
+          <CardContent className="p-4 space-y-3">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+              <div className="text-sm text-amber-900">
+                <strong>操作提示：</strong>默认只显示「条件单可买」股票。对这类股票在券商 APP 设置条件单：当股价达到「买入触发价」时自动买入。
+                次日开盘即卖出。买入后请设置 <strong>-3% 自动止损</strong>，单票仓位建议 <strong>不超过总资金 5%</strong>。
+              </div>
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-amber-200 bg-white/60 p-3">
+              <div className="flex items-center gap-2 text-sm text-amber-900">
+                <Shield className="h-4 w-4 text-amber-700" />
+                <span>默认隐藏「高开慎追」（高开追涨胜率低、风险高）</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Switch
+                  id="show-cautious"
+                  checked={showCautious}
+                  onCheckedChange={setShowCautious}
+                />
+                <Label htmlFor="show-cautious" className="text-sm text-amber-900">
+                  显示高开慎追
+                </Label>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -239,7 +347,14 @@ export default function TomorrowSetups() {
         {/* 信号表格 */}
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle className="text-lg">预埋单列表</CardTitle>
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-lg">预埋单列表</CardTitle>
+              {!showCautious && buyableSetups.length === 0 && setups.length > 0 && (
+                <div className="text-sm text-amber-700">
+                  当前无「条件单可买」，{cautiousSetups.length} 只高开慎追已隐藏
+                </div>
+              )}
+            </div>
           </CardHeader>
           <CardContent className="p-0">
             {isFetching && setups.length === 0 ? (
@@ -265,11 +380,12 @@ export default function TomorrowSetups() {
                       <TableHead className="text-right text-base font-semibold">10日涨幅</TableHead>
                       <TableHead className="text-right text-base font-semibold">量能比</TableHead>
                       <TableHead className="text-right text-base font-semibold">总分</TableHead>
+                      <TableHead className="text-center text-base font-semibold">建议仓位</TableHead>
                       <TableHead className="text-center text-base font-semibold">操作建议</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {setups.map((s) => (
+                    {displayedSetups.map((s) => (
                       <TableRow key={s.ticker} className="text-base">
                         <TableCell className="font-mono font-medium">{s.ticker}</TableCell>
                         <TableCell className="font-bold">{s.name}</TableCell>
@@ -282,6 +398,13 @@ export default function TomorrowSetups() {
                         <TableCell className="text-right">{s.return10d.toFixed(1)}%</TableCell>
                         <TableCell className="text-right">{s.volumeExpansion.toFixed(2)}</TableCell>
                         <TableCell className="text-right font-bold">{s.totalScore.toFixed(1)}</TableCell>
+                        <TableCell className="text-center">
+                          {s.operability === "条件单可买" ? (
+                            <span className="text-sm font-medium text-blue-700">≤ 5%</span>
+                          ) : (
+                            <span className="text-sm text-slate-400">—</span>
+                          )}
+                        </TableCell>
                         <TableCell className="text-center">
                           <Badge variant="outline" className={`text-sm ${operabilityColor(s.operability)}`}>
                             {s.operability}

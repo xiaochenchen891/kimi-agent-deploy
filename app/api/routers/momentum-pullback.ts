@@ -5,6 +5,8 @@
 import { z } from "zod";
 import { createRouter, publicQuery } from "../middleware";
 import { screenCandidates, runWalkForward, screenTomorrowSetups, runSetupBacktest } from "../lib/momentum-pullback/screener";
+import { optimizeBreakoutSetupParams, smoothParams, DAILY_PARAM_SPACE, type OptimizedParams } from "../lib/momentum-pullback/optimizer";
+import { generateStrategyFeedback, type StrategyFeedback } from "../lib/momentum-pullback/feedback";
 import {
   fetchMarketDailyHistory,
   fetchStockDailyHistory,
@@ -13,7 +15,10 @@ import {
   computeMarketBreadth,
 } from "../lib/momentum-pullback/fetcher";
 import { getTradeCalendar, clearTradeCalendarCache, getNextTradeDate } from "../lib/trade-calendar";
+import { getDb } from "../queries/connection";
+import * as schema from "@db/schema";
 import type { ScreenerConfig, MarketBar, TomorrowSetup, SetupBacktestResult } from "../lib/momentum-pullback/types";
+import { desc, eq } from "drizzle-orm";
 
 const weightsSchema = z.object({
   trend: z.number().min(0).max(1).default(0.4),
@@ -177,6 +182,32 @@ export const momentumPullbackRouter = createRouter({
       }
     }
 
+    // 记录信号到数据库，用于后续策略进化
+    try {
+      if (result.candidates.length > 0) {
+        const db = getDb();
+        const signalDate = `${tradeDate.slice(0, 4)}-${tradeDate.slice(4, 6)}-${tradeDate.slice(6, 8)}`;
+        await db.insert(schema.strategySignals).values(
+          result.candidates.map((c) => ({
+            strategyName: cfg.entryMode || "breakout",
+            ticker: c.ticker,
+            name: c.name,
+            industry: c.industry === "-" ? null : c.industry,
+            signalDate: new Date(signalDate),
+            tradeDate: new Date(signalDate),
+            entryPrice: String(c.entryPrice),
+            triggerGapPct: String(c.distanceToHigh),
+            totalScore: String(c.totalScore),
+            subScores: JSON.stringify(c.scores),
+            paramsSnapshot: JSON.stringify({ ...input, tradeDate }),
+            operability: c.fromYesterdaySetup ? "预埋命中" : "突破候选",
+          })),
+        );
+      }
+    } catch (e: any) {
+      console.warn("[momentumPullback.screen] 记录信号失败:", e.message);
+    }
+
     console.log(
       `[momentumPullback.screen] date=${tradeDate} ` +
         `entryMode=${cfg.entryMode} minTotalScore=${cfg.minTotalScore} ` +
@@ -318,12 +349,30 @@ export const momentumPullbackRouter = createRouter({
       throw new Error(`无法获取 ${baseDate} 之后的下一个交易日`);
     }
 
+    // 尝试加载优化参数；失败则使用用户传入/默认参数
+    let effectiveInput = { ...input };
+    try {
+      const db = getDb();
+      const row = await db
+        .select()
+        .from(schema.paramOptimizationHistory)
+        .where(eq(schema.paramOptimizationHistory.strategyName, "breakoutSetup"))
+        .orderBy(desc(schema.paramOptimizationHistory.id))
+        .limit(1);
+      if (row.length > 0) {
+        const optimized = JSON.parse(row[0].params) as Partial<ScreenerConfig>;
+        effectiveInput = { ...effectiveInput, ...optimized };
+      }
+    } catch (e: any) {
+      console.warn("[tomorrowSetups] 加载优化参数失败:", e.message);
+    }
+
     // 多取 lookbackDays + 10 个历史交易日，保证指标计算足够
-    const daysBack = Math.max(input.lookbackDays + 10, 90);
+    const daysBack = Math.max(effectiveInput.lookbackDays + 10, 90);
     const allDates = await getTradeCalendar(daysBack);
     const idx = allDates.findIndex((d) => d <= baseDate);
     if (idx === -1) throw new Error("无法获取交易日历");
-    const fetchDates = allDates.slice(idx, idx + input.lookbackDays + 10).filter((d) => d <= baseDate);
+    const fetchDates = allDates.slice(idx, idx + effectiveInput.lookbackDays + 10).filter((d) => d <= baseDate);
     if (fetchDates.length === 0) throw new Error("无法获取历史交易日");
 
     const marketBars = await fetchMarketDailyHistory(fetchDates);
@@ -340,7 +389,7 @@ export const momentumPullbackRouter = createRouter({
       withReturn10d.push({ ticker, return10d: ret });
     }
     withReturn10d.sort((a, b) => b.return10d - a.return10d);
-    const selectedTickers = withReturn10d.slice(0, input.universeSize).map((x) => x.ticker);
+    const selectedTickers = withReturn10d.slice(0, effectiveInput.universeSize).map((x) => x.ticker);
 
     const selectedBars = new Map<string, MarketBar[]>();
     for (const t of selectedTickers) {
@@ -349,13 +398,44 @@ export const momentumPullbackRouter = createRouter({
     }
 
     const cfg: ScreenerConfig = {
-      ...input,
+      ...effectiveInput,
       tradeDate: setupDate,
       entryMode: "breakoutSetup",
-      weights: input.weights,
+      weights: effectiveInput.weights,
     };
 
     const setups = screenTomorrowSetups(selectedBars, names, industries, cfg, tradeDateBreadth);
+
+    // 记录信号到数据库，用于后续策略进化
+    try {
+      if (setups.length > 0) {
+        const db = getDb();
+        const signalDate = `${baseDate.slice(0, 4)}-${baseDate.slice(4, 6)}-${baseDate.slice(6, 8)}`;
+        const tradeDateStr = `${setupDate.slice(0, 4)}-${setupDate.slice(4, 6)}-${setupDate.slice(6, 8)}`;
+        await db.insert(schema.strategySignals).values(
+          setups.map((s) => ({
+            strategyName: "breakoutSetup",
+            ticker: s.ticker,
+            name: s.name,
+            industry: s.industry === "-" ? null : s.industry,
+            signalDate: new Date(signalDate),
+            tradeDate: new Date(tradeDateStr),
+            entryPrice: String(s.triggerPrice),
+            triggerGapPct: String(s.triggerGapPct),
+            totalScore: String(s.totalScore),
+            subScores: JSON.stringify(s.scores),
+            paramsSnapshot: JSON.stringify({
+              ...effectiveInput,
+              entryMode: "breakoutSetup",
+              tradeDate: setupDate,
+            }),
+            operability: s.operability,
+          })),
+        );
+      }
+    } catch (e: any) {
+      console.warn("[momentumPullback.tomorrowSetups] 记录信号失败:", e.message);
+    }
 
     console.log(
       `[momentumPullback.tomorrowSetups] base=${baseDate} setup=${setupDate} ` +
@@ -363,5 +443,95 @@ export const momentumPullbackRouter = createRouter({
         `setups=${setups.length} duration=${Date.now() - start}ms`,
     );
     return setups;
+  }),
+
+  optimizeBreakoutSetup: publicQuery.query(async (): Promise<OptimizedParams> => {
+    const start = Date.now();
+    clearTradeCalendarCache();
+
+    const allDates = await getTradeCalendar(180);
+    if (allDates.length < 30) {
+      throw new Error("交易日数据不足");
+    }
+
+    // 取最近 40 个交易日用于优化，保证每日任务在合理时间内完成
+    const tradeDates = allDates.slice(0, Math.min(40, allDates.length)).reverse();
+    const fetchDates = allDates.slice(0, Math.min(55, allDates.length)).reverse();
+
+    const marketBars = await fetchMarketDailyHistory(fetchDates);
+    const { names, industries } = await fetchStockBasicMaps();
+
+    const optimized = await optimizeBreakoutSetupParams(marketBars, names, industries, tradeDates, DAILY_PARAM_SPACE);
+
+    // 平滑参数
+    const db = getDb();
+    const recentHistory = await db
+      .select({ params: schema.paramOptimizationHistory.params })
+      .from(schema.paramOptimizationHistory)
+      .where(eq(schema.paramOptimizationHistory.strategyName, "breakoutSetup"))
+      .orderBy(desc(schema.paramOptimizationHistory.id))
+      .limit(4);
+
+    const recentParams = recentHistory
+      .map((h) => {
+        try {
+          return JSON.parse(h.params) as Partial<ScreenerConfig>;
+        } catch {
+          return null;
+        }
+      })
+      .filter((p): p is Partial<ScreenerConfig> => p !== null);
+
+    const smoothed = smoothParams(optimized.params, recentParams);
+
+    // 保存优化结果
+    const today = new Date();
+    const optimizedDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+    await db.insert(schema.paramOptimizationHistory).values({
+      strategyName: "breakoutSetup",
+      optimizedDate: new Date(optimizedDate),
+      params: JSON.stringify(smoothed),
+      metrics: JSON.stringify(optimized.metrics),
+      backtestStartDate: new Date(
+        `${optimized.backtestStartDate.slice(0, 4)}-${optimized.backtestStartDate.slice(4, 6)}-${optimized.backtestStartDate.slice(6, 8)}`,
+      ),
+      backtestEndDate: new Date(
+        `${optimized.backtestEndDate.slice(0, 4)}-${optimized.backtestEndDate.slice(4, 6)}-${optimized.backtestEndDate.slice(6, 8)}`,
+      ),
+    });
+
+    console.log(
+      `[momentumPullback.optimizeBreakoutSetup] sharpe=${optimized.metrics.sharpeRatio} ` +
+        `winRate=${optimized.metrics.nextCloseWinRate.toFixed(1)}% ` +
+        `duration=${Date.now() - start}ms`,
+    );
+
+    return {
+      ...optimized,
+      params: smoothed,
+    };
+  }),
+
+  getOptimizedParams: publicQuery.query(async (): Promise<OptimizedParams | null> => {
+    const db = getDb();
+    const row = await db
+      .select()
+      .from(schema.paramOptimizationHistory)
+      .where(eq(schema.paramOptimizationHistory.strategyName, "breakoutSetup"))
+      .orderBy(desc(schema.paramOptimizationHistory.id))
+      .limit(1);
+
+    if (row.length === 0) return null;
+
+    return {
+      params: JSON.parse(row[0].params) as Partial<ScreenerConfig>,
+      metrics: JSON.parse(row[0].metrics) as import("../lib/momentum-pullback/optimizer").OptimizationMetrics,
+      backtestStartDate: row[0].backtestStartDate.toISOString().slice(0, 10).replace(/-/g, ""),
+      backtestEndDate: row[0].backtestEndDate.toISOString().slice(0, 10).replace(/-/g, ""),
+    };
+  }),
+
+  strategyFeedback: publicQuery.query(async (): Promise<StrategyFeedback | null> => {
+    return generateStrategyFeedback("breakoutSetup", 7);
   }),
 });

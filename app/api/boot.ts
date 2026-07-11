@@ -146,6 +146,36 @@ app.post("/api/log-error", async (c) => {
   }
   return c.json({ ok: true });
 });
+app.post("/api/jobs/optimize-breakout-setup", async (c) => {
+  const token = c.req.header("x-job-token");
+  if (token !== process.env.JOB_TOKEN) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+  try {
+    const { runOptimizeBreakoutSetupJob } = await import("./jobs/optimize-breakout-setup");
+    await runOptimizeBreakoutSetupJob();
+    return c.json({ ok: true });
+  } catch (e: any) {
+    console.error("[job] 手动触发优化任务失败:", e);
+    return c.json({ error: e.message }, 500);
+  }
+});
+
+app.post("/api/jobs/reconcile-strategy-outcomes", async (c) => {
+  const token = c.req.header("x-job-token");
+  if (token !== process.env.JOB_TOKEN) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+  try {
+    const { runReconcileStrategyOutcomesJob } = await import("./jobs/reconcile-strategy-outcomes");
+    await runReconcileStrategyOutcomesJob();
+    return c.json({ ok: true });
+  } catch (e: any) {
+    console.error("[job] 手动触发核对任务失败:", e);
+    return c.json({ error: e.message }, 500);
+  }
+});
+
 app.all("/api/*", (c) => c.json({ error: "Not Found" }, 404));
 
 export default app;
@@ -159,4 +189,8 @@ if (env.isProduction) {
   serve({ fetch: app.fetch, port }, () => {
     console.log(`Server running on http://localhost:${port}/`);
   });
+
+  // 启动收盘后参数优化定时任务
+  const { startScheduler } = await import("./lib/scheduler");
+  startScheduler();
 }

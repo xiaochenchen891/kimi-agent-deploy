@@ -47,6 +47,7 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL}
       OPENAI_MODEL: ${OPENAI_MODEL}
       OWNER_UNION_ID: ${OWNER_UNION_ID}
+      JOB_TOKEN: ${JOB_TOKEN}
     volumes:
       - tushare_cache:/app/.cache/tushare
     depends_on:
